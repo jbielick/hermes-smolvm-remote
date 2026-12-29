@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uvx ruff@0.17.8 check --output-format=github .
+
+  test:
+    name: test (Hermes ${{ matrix.hermes }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest version that plugin.yaml allows, and the newest code. Site approvals are
+        # only tested on main, because no release up to 1.1.2 can ask for them.
+        hermes: [v1.0.0, main]
+    env:
+      PYTHONPATH: ${{ github.workspace }}/hermes
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: plugin
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: NousResearch/hermes-agent
+          ref: ${{ matrix.hermes }}
+          path: hermes
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          cache-dependency-glob: hermes/uv.lock
+      - name: Install Hermes
+        run: uv sync --frozen --no-dev --python 3.14 --project hermes
+      - name: Run tests
+        working-directory: plugin
+        run: ../hermes/.venv/bin/python -m unittest -v tests.test_approvals
+      - name: Validate the plugin
+        run: HERMES_HOME=$(mktemp -d) hermes/.venv/bin/python -m hermes_cli.main plugins validate plugin

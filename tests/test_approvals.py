@@ -16,8 +16,7 @@ from pathlib import Path
 from typing import Any, Optional
 from unittest import mock
 
-from approval import context as approval_context
-from approval import gate
+from approval import context as approval_context, gate
 from gateway.session_context import clear_session_vars, set_session_vars
 from hermes_cli import plugin_choices, profiles
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
@@ -444,7 +443,7 @@ class ReadingTheLog(unittest.TestCase):
         approvals = SiteApprovals(mock.Mock(), [], None, Answers())
         found = []
         for look in looks:
-            events = [dict(zip(("operation", "dest"), line.split(" ", 1))) for line in look]
+            events = [dict(zip(("operation", "dest"), line.split(" ", 1), strict=True)) for line in look]
             with mock.patch.object(approvals, "_log", return_value=events):
                 found.append(approvals.news())
         return found
