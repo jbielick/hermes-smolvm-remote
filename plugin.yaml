@@ -1,0 +1,52 @@
+name: smolvm_remote
+version: "0.3.3"
+manifest_version: 2
+description: Run Hermes terminal, file and code tools in microVMs on another computer that runs smolvm serve. One microVM per chat.
+author: Josh Bielick
+kind: backend
+license: MIT
+homepage: https://github.com/jbielick/hermes-smolvm-remote
+requires_hermes: ">=1.0.0"
+provides_tools: []
+provides_hooks: [post_approval_response]
+config_schema:
+  url:
+    type: str
+    default: ""
+    label: Server
+    description: "Address of the smolvm server, for example https://smolvm.example:8443"
+  certificates:
+    type: str
+    default: ""
+    label: Certificates
+    description: "Directory that holds ca.crt, client.crt and client.key"
+  image:
+    type: str
+    default: python:3.12-slim
+    label: Image
+    description: "OCI image each microVM boots from. It needs bash and python3."
+  site_approvals:
+    type: bool
+    default: false
+    label: Site approvals
+    description: "Limit microVMs to the allowed sites, and ask before opening another. When off, they reach every public site."
+  allowed_sites:
+    type: str
+    default: ""
+    label: Allowed sites
+    description: "With site approvals, the sites microVMs reach without asking, separated by spaces, such as pypi.org *.github.com 192.0.2.0/24"
+  credentials:
+    type: str
+    default: ""
+    label: Credentials file
+    description: "JSON file that lists tokens for smolvm to add to requests, so that microVMs never hold them. The README describes it."
+  git_name:
+    type: str
+    default: ""
+    label: Git name
+    description: "Name on commits made in every microVM. It wins over git's own configuration. The image needs git."
+  git_email:
+    type: str
+    default: ""
+    label: Git email
+    description: "Email address on commits made in every microVM"
