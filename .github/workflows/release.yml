@@ -1,48 +1,72 @@
 name: Release
 
+# Merging a new version in plugin.yaml releases it. Every push to main is checked, so a release
+# that failed is tried again with the next one.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
 
 permissions:
   contents: read
+
+concurrency:
+  group: release
 
 jobs:
   version:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Check that the tag matches plugin.yaml
+      - name: Look for a version without a release
+        id: version
         env:
-          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           version=$(sed -n 's/^version: *"\(.*\)"$/\1/p' plugin.yaml)
-          if [ "$TAG" != "v$version" ]; then
-            echo "::error file=plugin.yaml::The tag is $TAG, but plugin.yaml has version \"$version\""
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error file=plugin.yaml::\"$version\" isn't a version such as \"0.4.0\" or \"0.4.0-rc.1\""
+            exit 1
+          fi
+          tag="v$version"
+          commit=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")
+          if [ -z "$commit" ]; then
+            echo "$tag is new"
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          elif gh release view "$tag" > /dev/null; then
+            echo "$tag is already released"
+          else
+            # Releasing it could publish a commit that was never on main
+            echo "::error::The tag $tag exists without a release. Delete the tag, then run this again."
             exit 1
           fi
 
   ci:
     needs: version
+    if: needs.version.outputs.tag
     uses: ./.github/workflows/ci.yml
 
   release:
-    needs: ci
+    needs: [version, ci]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
     steps:
-      - name: Create the release
+      - name: Create the tag and the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
-        # A version such as 0.4.0-rc.1 becomes a prerelease
+          TAG: ${{ needs.version.outputs.tag }}
+        # Creating the tag fails if someone else made it in the meantime. A version such as
+        # 0.4.0-rc.1 becomes a prerelease.
         run: |
+          gh api "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" --silent
           prerelease=()
           if [[ "$TAG" == *-* ]]; then prerelease=(--prerelease); fi
           gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes "${prerelease[@]}"
