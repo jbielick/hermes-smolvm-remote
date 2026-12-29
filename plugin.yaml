@@ -1,5 +1,5 @@
 name: smolvm_remote
-version: "0.5.0"
+version: "0.6.0"
 manifest_version: 2
 description: Run Hermes terminal, file and code tools in microVMs on another computer that runs smolvm serve. One microVM per chat.
 author: Josh Bielick
@@ -40,13 +40,8 @@ config_schema:
     default: {}
     label: Credentials
     description: "Which Hermes secrets smolvm adds to requests, and for which hosts. MicroVMs never hold them. The README describes it."
-  git_name:
-    type: str
-    default: ""
-    label: Git name
-    description: "Name on commits made in every microVM. It wins over git's own configuration. The image needs git."
-  git_email:
-    type: str
-    default: ""
-    label: Git email
-    description: "Email address on commits made in every microVM"
+  env:
+    type: dict
+    default: {}
+    label: Environment variables
+    description: "Variables for every command in every microVM, such as TZ. The agent can read them, so use credentials for secrets."

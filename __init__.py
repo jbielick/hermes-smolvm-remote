@@ -6,6 +6,7 @@ runs microVMs on the same computer as Hermes.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -18,11 +19,21 @@ from .credentials import Credentials
 DEFAULT_IMAGE = "python:3.12-slim"
 
 
-def git_identity(name: Any, email: Any) -> dict[str, str]:
-    """The variables that git prefers over its own configuration, for the settings that aren't empty."""
-    settings = {"NAME": str(name or "").strip(), "EMAIL": str(email or "").strip()}
-    return {f"GIT_{person}_{setting}": value
-            for person in ("AUTHOR", "COMMITTER") for setting, value in settings.items() if value}
+def variables(settings: Any, credentials: Optional[Credentials] = None) -> dict[str, str]:
+    """The env setting, the way smolvm wants it. YAML makes numbers and booleans of some values."""
+    if not isinstance(settings, dict):
+        raise ValueError("The env setting of the smolvm_remote plugin must hold variables, each with its value")
+    result = {}
+    for name, value in settings.items():
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(name)):
+            raise ValueError(f"{name!r} in the env setting of the smolvm_remote plugin isn't the name of a variable")
+        if not isinstance(value, (str, int, float)):
+            raise ValueError(f"The variable {name} in the env setting of the smolvm_remote plugin needs a text as its value")
+        result[name] = str(value).lower() if isinstance(value, bool) else str(value)
+    if taken := result.keys() & (credentials.variables if credentials else set()):
+        raise ValueError(
+            f"{', '.join(sorted(taken))} can't be in the env setting of the smolvm_remote plugin, because a credential uses it")
+    return result
 
 
 class SmolvmRemoteProvider(TerminalEnvironmentProvider):
@@ -55,16 +66,21 @@ class SmolvmRemoteProvider(TerminalEnvironmentProvider):
     ):
         from .environment import SmolvmEnvironment
 
+        if self._get_config("git_name", "") or self._get_config("git_email", ""):
+            raise ValueError(
+                "Version 0.6 of the smolvm_remote plugin replaced the settings git_name and git_email with env, which takes "
+                "any variable. The plugin's README says how to move them")
         cc = container_config or {}
         client = SmolvmClient(self._get_config("url", ""), self._get_config("certificates", ""))
-        credentials = self._get_config("credentials", None)
+        settings = self._get_config("credentials", None)
+        credentials = Credentials(settings) if settings else None
         return SmolvmEnvironment(
             client,
             approvals=SiteApprovals(
                 client, str(self._get_config("allowed_sites", "") or "").split(), self._request_approval, self._answers,
             ) if self._get_config("site_approvals", False) else None,
-            credentials=Credentials(credentials) if credentials else None,
-            variables=git_identity(self._get_config("git_name", ""), self._get_config("git_email", "")),
+            credentials=credentials,
+            variables=variables(self._get_config("env", None) or {}, credentials),
             cwd=cwd,
             timeout=timeout,
             task_id=task_id,

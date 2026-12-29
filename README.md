@@ -193,21 +193,54 @@ hermes config unset plugins.entries.smolvm_remote.settings.credentials
 Entries from version 0.3 have a `token_file`. Save that token with `hermes config set`, and use `secret` with
 its name instead. Then delete the files.
 
-## Git
+## Environment variables
+
+`env` sets variables for every command in every microVM:
+
+```yaml
+plugins:
+  entries:
+    smolvm_remote:
+      settings:
+        env:
+          TZ: Europe/Berlin
+          CI: true
+```
+
+**The agent can read them**, so don't put a token here. That's what [credentials](#credentials) are for, and
+a variable that a credential uses can't be in `env` too.
+
+- A command that sets one of the variables itself still wins, so they are defaults.
+- An open chat takes over a change once it has been idle for a while, 5 minutes by default.
+- Put quotes around values such as `"3.10"`, or YAML makes the number 3.1 of it.
+
+### Git
 
 The default image, `python:3.12-slim`, doesn't include git. The larger `python:3.12` does. Only new
 chats get a changed image.
 
 ```
 hermes config set plugins.entries.smolvm_remote.settings.image python:3.12
-hermes config set plugins.entries.smolvm_remote.settings.git_name "Example Agent"
-hermes config set plugins.entries.smolvm_remote.settings.git_email agent@example.com
 ```
 
-Commits in every microVM then have this name and email, in existing ones once Hermes has restarted. The
-plugin sets `GIT_AUTHOR_NAME`, `GIT_COMMITTER_NAME` and the two for the email, which git prefers over
-`git config user.name` and `user.email`. A command that sets those variables itself still wins, so this is
-a default and not a way to tell who made a commit.
+These variables give commits in every microVM a name and an email address. git prefers them over
+`git config user.name` and `user.email`:
+
+```yaml
+        env:
+          GIT_AUTHOR_NAME: Example Agent
+          GIT_AUTHOR_EMAIL: agent@example.com
+          GIT_COMMITTER_NAME: Example Agent
+          GIT_COMMITTER_EMAIL: agent@example.com
+```
+
+Until version 0.5, the settings `git_name` and `git_email` did this. Replace them with the four variables, and
+clear them:
+
+```
+hermes config unset plugins.entries.smolvm_remote.settings.git_name
+hermes config unset plugins.entries.smolvm_remote.settings.git_email
+```
 
 ## Test it
 
@@ -216,7 +249,7 @@ PYTHONPATH=<hermes-agent> python -m unittest tests.test_approvals
 ```
 
 Run this here, with the Python environment of a Hermes checkout. It uses a stand-in for the smolvm
-server, and needs `git` and OpenSSL. The `openssl` that comes with macOS is LibreSSL, which doesn't work.
+server, and needs OpenSSL. The `openssl` that comes with macOS is LibreSSL, which doesn't work.
 
 ## Release a version
 
