@@ -111,37 +111,60 @@ and processes end.
 
 smolvm can add a token to a microVM's requests, so that the agent can use it but never has it. The
 token stays out of the microVM, and smolvm only sends it to the hosts you list. This works with and
-without site approvals.
+without site approvals, and for any service that takes a token in a request header.
+
+Save the token in Hermes, under any name in capitals, digits and underscores:
+
+```
+hermes config set EXAMPLE_TOKEN <token>
+```
+
+Then say where it goes, in a file such as `~/.config/smolvm/credentials.json`:
+
+```json
+[
+  {"name": "example", "secret": "EXAMPLE_TOKEN", "hosts": ["api.example.com"], "env": "API_TOKEN"}
+]
+```
 
 ```
 hermes config set plugins.entries.smolvm_remote.settings.credentials ~/.config/smolvm/credentials.json
 ```
 
-This `credentials.json` makes `git` and `gh` work with GitHub:
-
-```json
-[
-  {"name": "github-git", "hosts": ["github.com"], "methods": ["GET", "POST"],
-   "basic_user": "x-access-token", "token_file": "github-token"},
-  {"name": "github-api", "hosts": ["api.github.com"], "env": "GH_TOKEN", "token_file": "github-token"}
-]
-```
+Programs in the microVM now find a stand-in in `API_TOKEN`, and smolvm swaps it for the token in requests to
+`api.example.com`.
 
 | Setting | |
 | --- | --- |
 | `name` | Any name, in letters, digits and dashes |
 | `hosts` | Where the token is sent. They are always allowed sites. |
-| `token_file` | The file that holds the token, next to this one or with a full path |
+| `secret` | The token's name in Hermes |
 | `env` | Programs find a stand-in for the token in this variable, and smolvm swaps it in requests |
 | `basic_user` | Without `env`, smolvm adds a sign-in to every request to the hosts: this user name with the token as its password, or a bearer token if this is left out |
 | `methods` | Only for requests with these HTTP methods |
 
-Make both files readable only by the user that runs Hermes (`chmod 600`). A new token in the file is
-used from the next command on. Changes to `credentials.json` count from the microVM's next start.
+`git` signs in with a user name and password, so it needs `basic_user`. This makes `git` and `gh` work with
+GitHub, for example:
+
+```json
+[
+  {"name": "github-git", "secret": "AGENT_GITHUB_TOKEN", "hosts": ["github.com"],
+   "methods": ["GET", "POST"], "basic_user": "x-access-token"},
+  {"name": "github-api", "secret": "AGENT_GITHUB_TOKEN", "hosts": ["api.github.com"], "env": "GH_TOKEN"}
+]
+```
+
+A name of its own keeps the agent's token apart from a `GITHUB_TOKEN` that Hermes itself uses.
+
+A changed token is used from your next message on. In the `hermes` command line, run `/reload` first.
+Changes to `credentials.json` count from the microVM's next start.
 
 - **The agent can do anything the token allows**, on every host listed for it. Give it an account or
   token of its own that reaches only what it needs.
-- Hermes' other profiles and tools that run on the Hermes computer as the same user can read the files.
+- Each Hermes profile has its own secrets, so save the token in every profile that needs it, with
+  `hermes -p <profile> config set`. Profiles can share one `credentials.json`.
+- Hermes keeps the token in the profile's `.env`. Tools that run on the Hermes computer as the same user can
+  read that file.
 - Commits need a name and an email address too. See [Git](#git).
 - Use `https://` addresses for git. smolvm can't add a token to SSH.
 - A single `git push` can carry about 8 MB, because smolvm refuses larger requests to these hosts. git
@@ -149,6 +172,11 @@ used from the next command on. Changes to `credentials.json` count from the micr
 - smolvm decrypts the traffic to these hosts to add the token. It makes most programs in the microVM
   trust its certificate, but one that brings its own list of certificates may refuse the connection.
 - smolvm holds the tokens in memory only. The plugin sends them again after a restart.
+
+### Coming from version 0.3
+
+`token_file` is gone. For each one, save the token with `hermes config set`, replace `token_file` with
+`secret`, and delete the token's file.
 
 ## Git
 

@@ -39,6 +39,9 @@ INTERRUPTED = 130
 
 # The command that this thread, or the one waiting for it, runs
 _watch: ContextVar[Optional[CommandWatch]] = ContextVar("smolvm_remote_watch", default=None)
+# Whether Hermes runs its own housekeeping, such as reading a background process's log. It does that in a thread
+# that still has the secrets from when the process started, which must not replace newer ones.
+_housekeeping: ContextVar[bool] = ContextVar("smolvm_remote_housekeeping", default=False)
 
 
 class _RemoteProcess:
@@ -238,7 +241,7 @@ class SmolvmEnvironment(BaseEnvironment):
         return False
 
     def _supply_credentials(self) -> None:
-        """smolvm forgets the tokens when its server restarts, and a token file can change at any time."""
+        """smolvm forgets the tokens when its server restarts, and a secret can change at any time."""
         if self._credentials is None:
             return
         values = self._credentials.values()
@@ -253,7 +256,8 @@ class SmolvmEnvironment(BaseEnvironment):
         try:
             state = self._state()
             if state == "running":
-                self._refresh_credentials()
+                if not _housekeeping.get():
+                    self._refresh_credentials()
                 return
             if state is None:
                 raise EnvironmentConnectionError(f"The microVM {self._name} was deleted from the smolvm server")
@@ -268,13 +272,18 @@ class SmolvmEnvironment(BaseEnvironment):
     def _refresh_credentials(self) -> None:
         try:
             self._supply_credentials()
-        except (OSError, ValueError, SmolvmError) as exc:  # the command may not need them
+        except (ValueError, SmolvmError) as exc:  # the command may not need them
             logger.warning("%s keeps the credentials it has: %s", self._name, exc)
 
     def execute(self, command: str, cwd: str = "", **kwargs) -> dict:
         shown = bool(kwargs.get("bounded_capture"))  # only the terminal tool sets it, for output the agent reads
-        # Hermes runs its own housekeeping from "/", such as reading a background process's log
-        if self._approvals is None or (cwd == "/" and not shown):
+        if cwd == "/" and not shown:  # only Hermes' housekeeping does that
+            housekeeping = _housekeeping.set(True)
+            try:
+                return super().execute(command, cwd, **kwargs)
+            finally:
+                _housekeeping.reset(housekeeping)
+        if self._approvals is None:
             return super().execute(command, cwd, **kwargs)
         watch = CommandWatch(self._approvals)
         token = _watch.set(watch)

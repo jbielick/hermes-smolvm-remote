@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import functools
 import json
 import os
@@ -16,6 +17,7 @@ from pathlib import Path
 from typing import Any, Optional
 from unittest import mock
 
+from agent.secret_scope import reset_secret_scope, set_secret_scope
 from approval import context as approval_context, gate
 from gateway.session_context import clear_session_vars, set_session_vars
 from hermes_cli import plugin_choices, profiles
@@ -294,14 +296,21 @@ class Enforcing(SmolvmTest):
 
 
 class HoldingCredentials(SmolvmTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.use_secrets(TOKEN="s3cret")
+
+    def use_secrets(self, **secrets: str) -> None:
+        """As Hermes does for each message, with the secrets of the profile that it's for."""
+        self.addCleanup(reset_secret_scope, set_secret_scope(secrets))
+
     def credentials(self, *entries: dict[str, Any]) -> Credentials:
-        (self.directory / "token").write_text("s3cret\n")
         path = self.directory / "credentials.json"
         path.write_text(json.dumps(entries))
         return Credentials(str(path))
 
-    GIT = {"name": "git", "hosts": ["github.com"], "token_file": "token", "basic_user": "x-access-token", "methods": ["GET", "POST"]}
-    API = {"name": "api", "hosts": ["api.github.com"], "token_file": "token", "env": "GH_TOKEN"}
+    GIT = {"name": "git", "hosts": ["github.com"], "secret": "TOKEN", "basic_user": "x-access-token", "methods": ["GET", "POST"]}
+    API = {"name": "api", "hosts": ["api.github.com"], "secret": "TOKEN", "env": "GH_TOKEN"}
 
     def test_smolvm_gets_the_tokens_and_the_microvm_does_not(self) -> None:
         self.environment(credentials=self.credentials(self.GIT, self.API))
@@ -326,12 +335,25 @@ class HoldingCredentials(SmolvmTest):
         self.smolvm.requests.clear()
         self.run_command(environment, "true")
         self.assertNotIn("credential-values", self.actions())
-        (self.directory / "token").write_text("renewed")
+        self.use_secrets(TOKEN="renewed")
         self.run_command(environment, "true")
         self.assertEqual(self.machine["values"], {"api": "renewed"})
-        (self.directory / "token").write_text("")
+        self.use_secrets(TOKEN="")
         self.assertEqual(self.run_command(environment, "echo hi")["output"].strip(), "hi")
         self.assertEqual(self.machine["values"], {"api": "renewed"})
+
+    def test_housekeeping_does_not_bring_an_old_token_back(self) -> None:
+        environment = self.environment(credentials=self.credentials(self.API))
+        thread_of_a_background_process = contextvars.copy_context()
+        self.use_secrets(TOKEN="renewed")
+        self.run_command(environment, "true")
+        thread_of_a_background_process.run(environment.execute, "cat /dev/null", cwd="/")
+        self.assertEqual(self.machine["values"], {"api": "renewed"})
+
+    def test_a_secret_that_is_not_set_is_named(self) -> None:
+        self.use_secrets(OTHER="x")
+        with self.assertRaisesRegex(ValueError, "api needs the secret TOKEN, which isn't set"):
+            self.environment(credentials=self.credentials(self.API))
 
     def test_a_restarted_microvm_gets_the_tokens_again(self) -> None:
         environment = self.environment(credentials=self.credentials(self.API))
@@ -344,7 +366,8 @@ class HoldingCredentials(SmolvmTest):
         self.assertEqual((self.machine["allowed"], len(self.machine["bindings"])), (None, 1))
 
     def test_mistakes_in_the_file_are_named(self) -> None:
-        for wrong, message in (({"tokens": "x"}, "unknown setting tokens"), ({"env": "X"}, "not both"), ):
+        for wrong, message in (({"tokens": "x"}, "unknown setting tokens"), ({"env": "X"}, "not both"),
+                               ({"token_file": "x"}, "Save the token in Hermes")):
             with self.assertRaisesRegex(ValueError, message):
                 self.credentials({**self.GIT, **wrong})
 

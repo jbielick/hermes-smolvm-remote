@@ -1,5 +1,5 @@
 name: smolvm_remote
-version: "0.3.3"
+version: "0.4.0"
 manifest_version: 2
 description: Run Hermes terminal, file and code tools in microVMs on another computer that runs smolvm serve. One microVM per chat.
 author: Josh Bielick
@@ -39,7 +39,7 @@ config_schema:
     type: str
     default: ""
     label: Credentials file
-    description: "JSON file that lists tokens for smolvm to add to requests, so that microVMs never hold them. The README describes it."
+    description: "JSON file that says which Hermes secrets smolvm adds to requests, and for which hosts. MicroVMs never hold them. The README describes it."
   git_name:
     type: str
     default: ""
