@@ -23,6 +23,26 @@ hermes config set terminal.backend smolvm_remote
 `certificates` is a directory with `ca.crt`, `client.crt` and `client.key`. `plugin.yaml` describes
 the other settings.
 
+## Certificates
+
+The plugin and smolvm prove who they are to each other with certificates. [examples/mtls](examples/mtls)
+shows how to make them and start smolvm with them, and how to check the connection:
+
+- [Pinned certificates](examples/mtls/pinned): each computer makes its own, without a CA. Start here.
+- [Private CA](examples/mtls/private-ca): one key signs all of them.
+- [smallstep](examples/mtls/smallstep): computers get and renew them from step-ca.
+- [Public server certificate](examples/mtls/README.md#public-server-certificate): from Let's Encrypt or
+  Tailscale, for example.
+
+Whichever you use:
+
+- **Every client that smolvm accepts can use every microVM on the server**, also those of other clients.
+- smolvm only reads its certificates when it starts. Restart it after you add, remove or renew one there.
+- A chat keeps the client certificate it connected with until it has been idle for a while, 5 minutes by
+  default. Renew certificates well before they expire.
+- Hermes' Python can refuse a certificate that `curl` accepts, for example one from your own CA without an
+  Authority Key Identifier. The examples make certificates that work.
+
 ## Rename a profile
 
 `hermes profile rename` changes the names that the plugin gives to microVMs. Existing chats keep the
