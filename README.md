@@ -155,6 +155,17 @@ PYTHONPATH=<hermes-agent> python -m unittest tests.test_approvals
 Run this here, with the Python environment of a Hermes checkout. It uses a stand-in for the smolvm
 server, and needs `git` and OpenSSL. The `openssl` that comes with macOS is LibreSSL, which doesn't work.
 
+## Release a version
+
+Set `version` in `plugin.yaml`, merge that, then tag it on `main`:
+
+```
+git tag v0.4.0
+git push origin v0.4.0
+```
+
+GitHub runs the tests and creates the release. It stops if the tag and `plugin.yaml` disagree.
+
 ## License
 
 MIT
