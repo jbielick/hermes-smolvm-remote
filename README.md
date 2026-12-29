@@ -7,6 +7,19 @@ which stops when idle and keeps its files.
 Adapted from [hermes-smolmachines](https://github.com/smol-machines/hermes-smolmachines), which
 runs microVMs on the same computer as Hermes.
 
+## Before you install
+
+- **Hermes doesn't ask before dangerous commands here.** It treats the microVM as a sandbox, as it does its
+  own container backends, so a command such as `rm -rf` runs in the microVM without a prompt. Your deny
+  rules still apply.
+- **MicroVMs reach every public site**, unless you turn on [site approvals](#site-approvals).
+- **Commands, files and output go to the smolvm server** that you set, and are readable to whoever runs it.
+  So are the secrets that you name in [`credentials`](#credentials), which the server adds to requests.
+- **MicroVMs stay on the server until you delete them there**, with their files. With
+  `terminal.container_persistent` set to `false`, each is deleted **with its files** once its chat has been
+  idle for a while, 5 minutes by default.
+- The plugin sends no telemetry, and contacts nothing but that server.
+
 ## Set it up
 
 You need a computer that runs `smolvm serve` with client certificates required. This was made for
