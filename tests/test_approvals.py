@@ -24,7 +24,7 @@ from hermes_cli import plugin_choices, profiles
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from tools.terminal_tool import _resolve_container_task_id
 
-from smolvm_remote import approvals as plugin, git_identity
+from smolvm_remote import SmolvmRemoteProvider, approvals as plugin, variables
 from smolvm_remote.approvals import Answers, SiteApprovals
 from smolvm_remote.client import SmolvmClient
 from smolvm_remote.credentials import Credentials
@@ -387,27 +387,37 @@ class HoldingCredentials(SmolvmTest):
             Credentials("~/credentials.json")
 
 
-@unittest.skipUnless(shutil.which("git"), "needs git")
-class NamingCommits(SmolvmTest):
-    COMMIT = ("cd $(mktemp -d) && git init -q && git config user.name own && git config user.email own@example.com"
-              " && git commit -q --allow-empty -m x && git log -1 --format='%an %ae %cn %ce'")
+class SettingVariables(SmolvmTest):
+    def output(self, settings: dict[str, Any], command: str) -> str:
+        return self.run_command(self.environment(variables=variables(settings)), command)["output"].strip()
 
-    def commit(self, name: str, email: str, command: str = COMMIT) -> str:
-        return self.run_command(self.environment(variables=git_identity(name, email)), command)["output"].strip()
-
-    def test_a_changed_name_reaches_an_existing_microvm(self) -> None:
-        for name in ("Hal 9000", "O'Hal"):
-            self.assertEqual(self.commit(name, "hal@example.com"), f"{name} hal@example.com {name} hal@example.com")
+    def test_a_change_reaches_an_existing_microvm(self) -> None:
+        for name in ("Hal 9000", "O'Hal $HOME"):
+            self.assertEqual(self.output({"NAME": name}, 'echo "$NAME"'), name)
+        self.assertEqual(self.output({}, 'echo "${NAME-unset}"'), "unset")
         self.assertEqual(len(self.smolvm.machines), 1)
 
-    def test_empty_settings_leave_it_to_git(self) -> None:
-        self.assertEqual(self.commit("hal", "hal@example.com").split()[0], "hal")
-        self.assertEqual(self.commit("", " "), "own own@example.com own own@example.com")
-        self.assertEqual(self.commit("hal", ""), "hal own@example.com hal own@example.com")
+    def test_a_command_can_set_another_value(self) -> None:
+        self.assertEqual(self.output({"NAME": "hal"}, "NAME=other printenv NAME"), "other")
 
-    def test_a_command_can_choose_another_author(self) -> None:
-        command = self.COMMIT.replace("git commit", "GIT_AUTHOR_NAME=other git commit")
-        self.assertEqual(self.commit("hal", "hal@example.com", command), "other hal@example.com hal hal@example.com")
+    def test_values_look_as_they_do_in_yaml(self) -> None:
+        self.assertEqual(variables({"A": True, "B": 1, "C": 1.5, "D": ""}), {"A": "true", "B": "1", "C": "1.5", "D": ""})
+
+    def test_mistakes_are_named(self) -> None:
+        for wrong, message in (({"A B": "x"}, "'A B' in the env"), ({"A": None}, "A in the env"), ({"A": ["x"]}, "A in the env"),
+                               ("A=x", "must hold variables")):
+            with self.assertRaisesRegex(ValueError, message):
+                variables(wrong)
+
+    def test_a_variable_of_a_credential_is_refused(self) -> None:
+        credentials = Credentials({"api": {"secret": "TOKEN", "hosts": ["api.github.com"], "env": "GH_TOKEN"}})
+        with self.assertRaisesRegex(ValueError, "GH_TOKEN can't be in the env"):
+            variables({"GH_TOKEN": "x"}, credentials)
+
+    def test_the_settings_from_an_older_version_are_explained(self) -> None:
+        provider = SmolvmRemoteProvider(lambda key, default=None: {"git_name": "hal"}.get(key, default))
+        with self.assertRaisesRegex(ValueError, "replaced the settings git_name and git_email with env"):
+            provider.create_environment(cwd="/tmp", timeout=60)
 
 
 class FollowingRenames(SmolvmTest):

@@ -47,6 +47,10 @@ class Credentials:
     def hosts(self) -> list[str]:
         return [host for entry in self._entries.values() for host in entry["hosts"]]
 
+    @property
+    def variables(self) -> set[str]:
+        return {entry["env"] for entry in self._entries.values() if "env" in entry}
+
     def bindings(self) -> list[dict[str, Any]]:
         """What smolvm needs to know about each credential. Tokens aren't part of it."""
         return [{
