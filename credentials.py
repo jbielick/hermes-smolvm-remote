@@ -20,8 +20,8 @@ class Credentials:
     def __init__(self, settings: Any) -> None:
         if not isinstance(settings, dict):
             raise ValueError(
-                "The credentials setting of the smolvm_remote plugin holds the credentials themselves since version 0.5, "
-                "and not the path of a file. The plugin's README says how to move them")
+                "The credentials setting of the smolvm_remote plugin must hold credentials by name, each with its secret and "
+                "hosts, and not the path of a file")
         self._entries = {str(name): self._entry(name, entry) for name, entry in settings.items()}
 
     @staticmethod

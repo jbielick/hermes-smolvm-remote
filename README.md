@@ -181,18 +181,6 @@ Changes to `credentials` count from the microVM's next start.
   trust its certificate, but one that brings its own list of certificates may refuse the connection.
 - smolvm holds the tokens in memory only. The plugin sends them again after a restart.
 
-### Coming from an older version
-
-Until version 0.4, `credentials` was the path of a JSON file. Clear it, and move each entry of the file to
-`config.yaml` as above, with its `name` as the key:
-
-```
-hermes config unset plugins.entries.smolvm_remote.settings.credentials
-```
-
-Entries from version 0.3 have a `token_file`. Save that token with `hermes config set`, and use `secret` with
-its name instead. Then delete the files.
-
 ## Environment variables
 
 `env` sets variables for every command in every microVM:
@@ -232,14 +220,6 @@ These variables give commits in every microVM a name and an email address. git p
           GIT_AUTHOR_EMAIL: agent@example.com
           GIT_COMMITTER_NAME: Example Agent
           GIT_COMMITTER_EMAIL: agent@example.com
-```
-
-Until version 0.5, the settings `git_name` and `git_email` did this. Replace them with the four variables, and
-clear them:
-
-```
-hermes config unset plugins.entries.smolvm_remote.settings.git_name
-hermes config unset plugins.entries.smolvm_remote.settings.git_email
 ```
 
 ## Test it
