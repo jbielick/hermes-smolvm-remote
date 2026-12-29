@@ -20,8 +20,9 @@ hermes config set plugins.entries.smolvm_remote.settings.certificates ~/.config/
 hermes config set terminal.backend smolvm_remote
 ```
 
-`certificates` is a directory with `ca.crt`, `client.crt` and `client.key`. `plugin.yaml` describes
-the other settings.
+`certificates` is a directory with `ca.crt`, `client.crt` and `client.key`.
+[examples/mtls](examples/mtls) shows how to make them and how to start smolvm with its side. `plugin.yaml`
+describes the other settings.
 
 ## Rename a profile
 
