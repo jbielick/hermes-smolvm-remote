@@ -57,7 +57,7 @@ class SmolvmRemoteProvider(TerminalEnvironmentProvider):
 
         cc = container_config or {}
         client = SmolvmClient(self._get_config("url", ""), self._get_config("certificates", ""))
-        credentials = self._get_config("credentials", "")
+        credentials = self._get_config("credentials", None)
         return SmolvmEnvironment(
             client,
             approvals=SiteApprovals(

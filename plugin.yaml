@@ -1,5 +1,5 @@
 name: smolvm_remote
-version: "0.4.0"
+version: "0.5.0"
 manifest_version: 2
 description: Run Hermes terminal, file and code tools in microVMs on another computer that runs smolvm serve. One microVM per chat.
 author: Josh Bielick
@@ -36,10 +36,10 @@ config_schema:
     label: Allowed sites
     description: "With site approvals, the sites microVMs reach without asking, separated by spaces, such as pypi.org *.github.com 192.0.2.0/24"
   credentials:
-    type: str
-    default: ""
-    label: Credentials file
-    description: "JSON file that says which Hermes secrets smolvm adds to requests, and for which hosts. MicroVMs never hold them. The README describes it."
+    type: dict
+    default: {}
+    label: Credentials
+    description: "Which Hermes secrets smolvm adds to requests, and for which hosts. MicroVMs never hold them. The README describes it."
   git_name:
     type: str
     default: ""
