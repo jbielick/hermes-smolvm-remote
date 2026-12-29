@@ -17,14 +17,15 @@ give a certificate to a computer that you trust with all of them.
 | --- | --- |
 | [Pinned certificates](pinned) | Each computer makes its own certificate, and the other side gets a copy. No key is ever sent, and you can remove one computer. Start here. |
 | [Private CA](private-ca) | One key signs all certificates, so the server doesn't need to know each new client. For many computers, or if you have a CA already. |
-| [Public server certificate](#public-server-certificate) | The server has a certificate from Let's Encrypt or Tailscale, for example. Clients still need one of the two above. |
+| [smallstep](smallstep) | A private CA that runs as a server. Computers get and renew their certificates themselves. |
+| [Public server certificate](#public-server-certificate) | The server has a certificate from Let's Encrypt or Tailscale, for example. Clients still need one of the above. |
 
-The scripts need `openssl`. They use the current directory and never overwrite a key. Certificates last
+The first two have a script that needs `openssl`. The scripts use the current directory and never overwrite a key. Certificates last
 825 days, or as many as you set in `DAYS`.
 
 ## Public server certificate
 
-Set up the clients in one of the two ways above, and change two things:
+Set up the clients in one of the ways above, and change two things:
 
 - On the server, `SMOLVM_SERVE_TLS_CERT` is the public certificate with its intermediates (`fullchain.pem`
   from certbot), and `SMOLVM_SERVE_TLS_KEY` is its key.
@@ -56,6 +57,7 @@ It answers with `"status":"ok"`. Without `--cert` and `--key`, it has to fail.
 | `certificate required` | The client sent no certificate. |
 | `unknown ca` | The server doesn't know the client's certificate or its CA. Restart smolvm if you just added it. |
 | `access denied` | The name in the client's certificate isn't the one in `--mtls-client-cn`. |
+| `certificate expired`, `certificate has expired` | Renew the client's or the server's certificate. If you did, restart smolvm, or let the chat be idle for a few minutes. |
 | `unable to get local issuer certificate` | `ca.crt` doesn't belong to the server's certificate, or a public certificate comes without its intermediates. |
 | `Hostname mismatch`, or `no alternative certificate subject name` from `curl` | The server's certificate doesn't list the address in `url`. |
 | `Missing Authority Key Identifier` or similar, but `curl` works | Hermes' Python is stricter than `curl` about certificates from your own CA. The scripts here show the extensions it needs. |
