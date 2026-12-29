@@ -119,26 +119,29 @@ Save the token in Hermes, under any name in capitals, digits and underscores:
 hermes config set EXAMPLE_TOKEN <token>
 ```
 
-Then say where it goes, in a file such as `~/.config/smolvm/credentials.json`:
+Then say where it goes, in Hermes' `config.yaml`. `hermes config edit` opens it:
 
-```json
-[
-  {"name": "example", "secret": "EXAMPLE_TOKEN", "hosts": ["api.example.com"], "env": "API_TOKEN"}
-]
-```
-
-```
-hermes config set plugins.entries.smolvm_remote.settings.credentials ~/.config/smolvm/credentials.json
+```yaml
+plugins:
+  entries:
+    smolvm_remote:
+      settings:
+        credentials:
+          example:
+            secret: EXAMPLE_TOKEN
+            hosts: [api.example.com]
+            env: API_TOKEN
 ```
 
 Programs in the microVM now find a stand-in in `API_TOKEN`, and smolvm swaps it for the token in requests to
 `api.example.com`.
 
+`example` can be any name in lowercase letters, digits and dashes. Under it go:
+
 | Setting | |
 | --- | --- |
-| `name` | Any name, in letters, digits and dashes |
 | `hosts` | Where the token is sent. They are always allowed sites. |
-| `secret` | The token's name in Hermes |
+| `secret` | The token's name in Hermes, and never the token itself |
 | `env` | Programs find a stand-in for the token in this variable, and smolvm swaps it in requests |
 | `basic_user` | Without `env`, smolvm adds a sign-in to every request to the hosts: this user name with the token as its password, or a bearer token if this is left out |
 | `methods` | Only for requests with these HTTP methods |
@@ -146,23 +149,28 @@ Programs in the microVM now find a stand-in in `API_TOKEN`, and smolvm swaps it 
 `git` signs in with a user name and password, so it needs `basic_user`. This makes `git` and `gh` work with
 GitHub, for example:
 
-```json
-[
-  {"name": "github-git", "secret": "AGENT_GITHUB_TOKEN", "hosts": ["github.com"],
-   "methods": ["GET", "POST"], "basic_user": "x-access-token"},
-  {"name": "github-api", "secret": "AGENT_GITHUB_TOKEN", "hosts": ["api.github.com"], "env": "GH_TOKEN"}
-]
+```yaml
+        credentials:
+          github-git:
+            secret: AGENT_GITHUB_TOKEN
+            hosts: [github.com]
+            methods: [GET, POST]
+            basic_user: x-access-token
+          github-api:
+            secret: AGENT_GITHUB_TOKEN
+            hosts: [api.github.com]
+            env: GH_TOKEN
 ```
 
 A name of its own keeps the agent's token apart from a `GITHUB_TOKEN` that Hermes itself uses.
 
 A changed token is used from your next message on. In the `hermes` command line, run `/reload` first.
-Changes to `credentials.json` count from the microVM's next start.
+Changes to `credentials` count from the microVM's next start.
 
 - **The agent can do anything the token allows**, on every host listed for it. Give it an account or
   token of its own that reaches only what it needs.
-- Each Hermes profile has its own secrets, so save the token in every profile that needs it, with
-  `hermes -p <profile> config set`. Profiles can share one `credentials.json`.
+- Each Hermes profile has its own secrets and settings, so do both steps in every profile that needs the
+  token, with `hermes -p <profile> config`.
 - Hermes keeps the token in the profile's `.env`. Tools that run on the Hermes computer as the same user can
   read that file.
 - Commits need a name and an email address too. See [Git](#git).
@@ -173,10 +181,17 @@ Changes to `credentials.json` count from the microVM's next start.
   trust its certificate, but one that brings its own list of certificates may refuse the connection.
 - smolvm holds the tokens in memory only. The plugin sends them again after a restart.
 
-### Coming from version 0.3
+### Coming from an older version
 
-`token_file` is gone. For each one, save the token with `hermes config set`, replace `token_file` with
-`secret`, and delete the token's file.
+Until version 0.4, `credentials` was the path of a JSON file. Clear it, and move each entry of the file to
+`config.yaml` as above, with its `name` as the key:
+
+```
+hermes config unset plugins.entries.smolvm_remote.settings.credentials
+```
+
+Entries from version 0.3 have a `token_file`. Save that token with `hermes config set`, and use `secret` with
+its name instead. Then delete the files.
 
 ## Git
 

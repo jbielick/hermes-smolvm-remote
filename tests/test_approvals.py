@@ -304,16 +304,15 @@ class HoldingCredentials(SmolvmTest):
         """As Hermes does for each message, with the secrets of the profile that it's for."""
         self.addCleanup(reset_secret_scope, set_secret_scope(secrets))
 
-    def credentials(self, *entries: dict[str, Any]) -> Credentials:
-        path = self.directory / "credentials.json"
-        path.write_text(json.dumps(entries))
-        return Credentials(str(path))
+    @staticmethod
+    def credentials(**entries: Any) -> Credentials:
+        return Credentials(entries)
 
-    GIT = {"name": "git", "hosts": ["github.com"], "secret": "TOKEN", "basic_user": "x-access-token", "methods": ["GET", "POST"]}
-    API = {"name": "api", "hosts": ["api.github.com"], "secret": "TOKEN", "env": "GH_TOKEN"}
+    GIT = {"hosts": ["github.com"], "secret": "TOKEN", "basic_user": "x-access-token", "methods": ["GET", "POST"]}
+    API = {"hosts": ["api.github.com"], "secret": "TOKEN", "env": "GH_TOKEN"}
 
     def test_smolvm_gets_the_tokens_and_the_microvm_does_not(self) -> None:
-        self.environment(credentials=self.credentials(self.GIT, self.API))
+        self.environment(credentials=self.credentials(git=self.GIT, api=self.API))
         self.assertEqual(self.machine["bindings"], [
             {"name": "git", "allowed_hosts": ["github.com"], "set_header": "authorization", "methods": ["GET", "POST"]},
             {"name": "api", "allowed_hosts": ["api.github.com"], "environment_variable": "GH_TOKEN"}])
@@ -325,13 +324,13 @@ class HoldingCredentials(SmolvmTest):
 
     def test_a_running_microvm_gets_credentials_and_loses_them(self) -> None:
         self.environment()
-        self.environment(credentials=self.credentials(self.GIT))
+        self.environment(credentials=self.credentials(git=self.GIT))
         self.assertTrue(self.machine["started_with_bindings"])
         self.environment()
         self.assertEqual((self.machine["bindings"], self.machine["allowed"]), ([], ["nowhere.invalid"]))
 
     def test_a_new_token_is_used_by_the_next_command(self) -> None:
-        environment = self.environment(credentials=self.credentials(self.API))
+        environment = self.environment(credentials=self.credentials(api=self.API))
         self.smolvm.requests.clear()
         self.run_command(environment, "true")
         self.assertNotIn("credential-values", self.actions())
@@ -343,7 +342,7 @@ class HoldingCredentials(SmolvmTest):
         self.assertEqual(self.machine["values"], {"api": "renewed"})
 
     def test_housekeeping_does_not_bring_an_old_token_back(self) -> None:
-        environment = self.environment(credentials=self.credentials(self.API))
+        environment = self.environment(credentials=self.credentials(api=self.API))
         thread_of_a_background_process = contextvars.copy_context()
         self.use_secrets(TOKEN="renewed")
         self.run_command(environment, "true")
@@ -353,23 +352,39 @@ class HoldingCredentials(SmolvmTest):
     def test_a_secret_that_is_not_set_is_named(self) -> None:
         self.use_secrets(OTHER="x")
         with self.assertRaisesRegex(ValueError, "api needs the secret TOKEN, which isn't set"):
-            self.environment(credentials=self.credentials(self.API))
+            self.environment(credentials=self.credentials(api=self.API))
 
     def test_a_restarted_microvm_gets_the_tokens_again(self) -> None:
-        environment = self.environment(credentials=self.credentials(self.API))
+        environment = self.environment(credentials=self.credentials(api=self.API))
         self.machine.update(state="stopped", values={})
         self.run_command(environment, "true")
         self.assertEqual(self.machine["values"], {"api": "s3cret"})
 
     def test_they_work_without_site_approvals(self) -> None:
-        self.environment(approvals=False, credentials=self.credentials(self.GIT))
+        self.environment(approvals=False, credentials=self.credentials(git=self.GIT))
         self.assertEqual((self.machine["allowed"], len(self.machine["bindings"])), (None, 1))
 
-    def test_mistakes_in_the_file_are_named(self) -> None:
-        for wrong, message in (({"tokens": "x"}, "unknown setting tokens"), ({"env": "X"}, "not both"),
-                               ({"token_file": "x"}, "Save the token in Hermes")):
+    def test_a_single_host_can_be_a_string(self) -> None:
+        self.environment(credentials=self.credentials(git={**self.GIT, "hosts": "github.com", "methods": "GET POST"}))
+        (binding,) = self.machine["bindings"]
+        self.assertEqual((binding["allowed_hosts"], binding["methods"]), (["github.com"], ["GET", "POST"]))
+
+    def test_mistakes_in_the_settings_are_named(self) -> None:
+        for wrong, message in (({"tokens": "x"}, "git has an unknown setting: tokens"), ({"env": "X"}, "git can have env or"),
+                               ({"hosts": []}, "git needs hosts")):
             with self.assertRaisesRegex(ValueError, message):
-                self.credentials({**self.GIT, **wrong})
+                self.credentials(git={**self.GIT, **wrong})
+        with self.assertRaisesRegex(ValueError, "git needs settings of its own"):
+            self.credentials(git="TOKEN")
+
+    def test_a_token_in_the_settings_is_refused_and_not_repeated(self) -> None:
+        with self.assertRaisesRegex(ValueError, "must be a name") as raised:
+            self.credentials(git={**self.GIT, "secret": "ghp_s3cret"})
+        self.assertNotIn("s3cret", str(raised.exception))
+
+    def test_the_path_from_an_older_version_is_explained(self) -> None:
+        with self.assertRaisesRegex(ValueError, "not the path of a file"):
+            Credentials("~/credentials.json")
 
 
 @unittest.skipUnless(shutil.which("git"), "needs git")
