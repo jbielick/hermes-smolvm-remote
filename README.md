@@ -15,8 +15,9 @@ runs microVMs on the same computer as Hermes.
 - **MicroVMs reach every public site**, unless you turn on [site approvals](#site-approvals).
 - **Commands, files and output go to the smolvm server** that you set, and are readable to whoever runs it.
   So are the secrets that you name in [`credentials`](#credentials), which the server adds to requests.
-- **MicroVMs stay on the server until you delete them there**, with their files. To delete each one when
-  its chat closes instead, set `terminal.container_persistent` to `false`.
+- **MicroVMs stay on the server until you delete them there**, with their files. With
+  `terminal.container_persistent` set to `false`, each is deleted **with its files** once its chat has been
+  idle for a while, 5 minutes by default.
 - The plugin sends no telemetry, and contacts nothing but that server.
 
 ## Set it up
