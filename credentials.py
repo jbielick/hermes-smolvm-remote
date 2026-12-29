@@ -1,7 +1,8 @@
 """Credentials that smolvm adds to a microVM's HTTPS requests, so that nothing in the microVM holds them.
 
-They are listed in a JSON file on the Hermes side, and each token is in a file of its own. smolvm
-gets the tokens over its API, keeps them in memory, and only sends each one to the hosts listed for it.
+A JSON file says which of Hermes' secrets go to which hosts. The secrets themselves come from Hermes, which
+knows them by name and keeps each profile's apart. smolvm gets them over its API, keeps them in memory, and
+only sends each one to the hosts listed for it.
 """
 
 from __future__ import annotations
@@ -11,17 +12,22 @@ import json
 from pathlib import Path
 from typing import Any, Optional
 
-KEYS = {"name", "hosts", "token_file", "env", "basic_user", "methods"}
+from agent.secret_scope import get_secret
+
+KEYS = {"name", "hosts", "secret", "env", "basic_user", "methods"}
 
 
 class Credentials:
     def __init__(self, path: str) -> None:
-        self._path = Path(path).expanduser()
-        self._entries: list[dict[str, Any]] = json.loads(self._path.read_text("utf-8"))
+        self._entries: list[dict[str, Any]] = json.loads(Path(path).expanduser().read_text("utf-8"))
         for entry in self._entries:
+            if "token_file" in entry:
+                raise ValueError(
+                    f"{path}: token_file was replaced in version 0.4 of the smolvm_remote plugin. Save the token in Hermes with "
+                    "`hermes config set EXAMPLE_TOKEN <token>`, and replace token_file with \"secret\": \"EXAMPLE_TOKEN\"")
             if unknown := entry.keys() - KEYS:
                 raise ValueError(f"{path}: unknown setting {', '.join(sorted(unknown))}")
-            if missing := {"name", "hosts", "token_file"} - entry.keys():
+            if missing := {"name", "hosts", "secret"} - entry.keys():
                 raise ValueError(f"{path}: a credential needs {', '.join(sorted(missing))}")
             if "env" in entry and "basic_user" in entry:
                 raise ValueError(f"{path}: {entry['name']} can have env or basic_user, not both")
@@ -43,9 +49,10 @@ class Credentials:
         return {entry["name"]: self._value(entry) for entry in self._entries}
 
     def _value(self, entry: dict[str, Any]) -> str:
-        token = (self._path.parent / Path(entry["token_file"]).expanduser()).read_text("utf-8").strip()
+        token = (get_secret(entry["secret"]) or "").strip()
         if not token:
-            raise ValueError(f"The token file for {entry['name']} is empty")
+            raise ValueError(
+                f"The credential {entry['name']} needs the secret {entry['secret']}, which isn't set in this Hermes profile")
         if "env" in entry:
             return token
         user: Optional[str] = entry.get("basic_user")
