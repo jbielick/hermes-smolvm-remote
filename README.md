@@ -160,7 +160,7 @@ server, and needs `git` and OpenSSL. The `openssl` that comes with macOS is Libr
 Set `version` in `plugin.yaml`, merge that, then tag it on `main`:
 
 ```
-git tag v0.4.0
+git tag -m v0.4.0 v0.4.0
 git push origin v0.4.0
 ```
 
