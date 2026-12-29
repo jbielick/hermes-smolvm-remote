@@ -416,7 +416,7 @@ class SettingVariables(SmolvmTest):
 
     def test_the_settings_from_an_older_version_are_explained(self) -> None:
         provider = SmolvmRemoteProvider(lambda key, default=None: {"git_name": "hal"}.get(key, default))
-        with self.assertRaisesRegex(ValueError, "replaced the settings git_name and git_email with env"):
+        with self.assertRaisesRegex(ValueError, "GIT_COMMITTER_EMAIL in its env setting instead"):
             provider.create_environment(cwd="/tmp", timeout=60)
 
 

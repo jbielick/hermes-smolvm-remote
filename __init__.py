@@ -68,8 +68,8 @@ class SmolvmRemoteProvider(TerminalEnvironmentProvider):
 
         if self._get_config("git_name", "") or self._get_config("git_email", ""):
             raise ValueError(
-                "Version 0.6 of the smolvm_remote plugin replaced the settings git_name and git_email with env, which takes "
-                "any variable. The plugin's README says how to move them")
+                "The smolvm_remote plugin has no settings git_name and git_email. Clear them with `hermes config unset`, and set "
+                "GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL in its env setting instead")
         cc = container_config or {}
         client = SmolvmClient(self._get_config("url", ""), self._get_config("certificates", ""))
         settings = self._get_config("credentials", None)
