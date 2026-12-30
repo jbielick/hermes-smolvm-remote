@@ -406,7 +406,7 @@ class FollowingSettings(SmolvmTest):
 class ClosingTemporarySites(SmolvmTest):
     def setUp(self) -> None:
         super().setUp()
-        self.name = self.environment()._name
+        self.name = self.environment().name
         client = SmolvmClient(self.smolvm.url, str(self.directory))
         self.sites = TemporarySites(client, self.files())
         self.approvals = SiteApprovals(client, [], None, self.heard, self.sites)
@@ -620,7 +620,7 @@ class FollowingRenames(SmolvmTest):
         home = set_hermes_home_override(str(self.profiles / profile))
         session = set_session_vars(platform="local", chat_id="1", session_key=f"agent:{profile}:{chat}" if chat else "")
         try:
-            return self.environment(task=_resolve_container_task_id("tool-call"))._name
+            return self.environment(task=_resolve_container_task_id("tool-call")).name
         finally:
             clear_session_vars(session)
             reset_hermes_home_override(home)
@@ -670,7 +670,7 @@ class SharingAServer(SmolvmTest):
 
     def open_chat(self, computer: str) -> str:
         with mock.patch.object(self, "files", lambda: self.computers / computer):
-            return self.environment("default")._name
+            return self.environment("default").name
 
     def setUp(self) -> None:
         super().setUp()
