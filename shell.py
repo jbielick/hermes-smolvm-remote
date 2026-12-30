@@ -5,6 +5,7 @@ smolvm runs the shell and keeps its output, so that a dropped connection goes on
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -29,6 +30,8 @@ DETACHED = 120
 HEADER = struct.Struct(">BQ")  # of smolvm's output: which stream, and the offset
 SEQUENCE = struct.Struct(">Q")  # of the input
 LOST = (OSError, WebSocketException)
+# smolvm's answers to keys that came too late, because the shell has ended or is about to
+ENDING = ("EXEC_EXITED", "CONFLICT")
 
 
 class Shell:
@@ -56,10 +59,11 @@ class Shell:
     def run(self) -> int:
         threading.Thread(target=self._type, daemon=True).start()
         give_up: Optional[float] = None  # set while there is no connection
+        said = False
         while True:
             try:
                 with self._client.socket(f"{self._path}/attach", after=self._offset) as socket:
-                    give_up = None
+                    give_up, said = None, False
                     if (code := self._show(socket)) is not None:
                         return code
             except InvalidStatus as exc:
@@ -69,8 +73,14 @@ class Shell:
             except LOST:
                 pass
             if give_up is None:
-                self._say("connection lost, trying again")
+                # Says nothing yet: a shell's end can reset the connection before the exit code is read,
+                # and the next connection gets it
                 give_up = time.monotonic() + DETACHED
+                time.sleep(0.1)
+                continue
+            if not said:
+                self._say("connection lost, trying again")
+                said = True
             elif time.monotonic() > give_up:
                 self._say("no connection to the smolvm server")
                 return 1
@@ -94,14 +104,16 @@ class Shell:
                     data = message[HEADER.size:]
                     self._write(data)
                     self._offset = offset + len(data)
-                    socket.send(json.dumps({"type": "ack", "offset": self._offset}))
+                    # The server closes the connection right after the exit code, which is still to be read then
+                    with contextlib.suppress(*LOST):
+                        socket.send(json.dumps({"type": "ack", "offset": self._offset}))
                     continue
                 event = json.loads(message)
                 if event["type"] == "hello":
                     self._resume(socket, event["stdinApplied"])
                 elif event["type"] == "stdin":
                     self._confirm(event["applied"])
-                elif event["type"] == "error" and event.get("code") != "EXEC_EXITED":
+                elif event["type"] == "error" and event.get("code") not in ENDING:
                     return None  # it didn't take a key, and takes no later ones until that one is sent again
                 elif event["type"] == "lost":
                     self._say("some output was lost")
@@ -117,8 +129,9 @@ class Shell:
     def _resume(self, socket: Any, applied: int) -> None:
         self._confirm(applied)
         with self._sending:
-            for sequence, data in sorted(self._unsent.items()):
-                socket.send(SEQUENCE.pack(sequence) + data)
+            with contextlib.suppress(*LOST):  # as with "ack"
+                for sequence, data in sorted(self._unsent.items()):
+                    socket.send(SEQUENCE.pack(sequence) + data)
             self._socket = socket
         self.resized()  # the window can have another size by now
 

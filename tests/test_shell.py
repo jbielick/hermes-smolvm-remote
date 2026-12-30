@@ -135,6 +135,17 @@ class UsingAShell(ShellTest):
             self.assertEqual(self.leave(tab), 7)
             self.assertEqual(termios.tcgetattr(tab.inside), tab.before)
 
+    def test_leaving_does_not_look_like_a_lost_connection(self) -> None:
+        name = self.environment().name
+        for _ in range(5):
+            with self.shell(name) as tab:
+                tab.type("trap 'seq 20000; echo good''bye' EXIT\n")
+                time.sleep(0.2)
+                tab.type("\x04")
+                self.assertEqual(tab.process.wait(20), 0)
+                tab.wait_for("goodbye")
+                self.assertNotIn("smolvm server", tab.output)
+
     def test_a_dropped_connection_goes_on_where_it_stopped(self) -> None:
         with self.shell(self.environment().name) as tab:
             tab.type("for i in 1 2 3 4 5 6; do echo line$i; sleep 0.3; done\n")

@@ -118,13 +118,13 @@ class Terminal(Exec):
             if data := self.output[after:]:
                 send(struct.pack(">BQ", 1, after) + data)
                 after += len(data)
-            elif ended:
+            if ended:
                 send({"type": "exit", "exitCode": self.code if self.code >= 0 else None,
                       "error": None if self.code >= 0 else "deleted"})
                 protocol.send_close()
             for piece in protocol.data_to_send():
                 connection.sendall(piece)
-            if ended and not data:
+            if ended:
                 return
             try:
                 if not (received := connection.recv(1 << 16)):
