@@ -396,7 +396,7 @@ class FollowingSettings(SmolvmTest):
         with mock.patch.dict(self.settings, clear=True):
             self.assertEqual(self.visit("evil.example"), "evil.example refused")
         self.settings["site_approvals"] = False
-        home = set_hermes_home_override("/another/profile")
+        home = set_hermes_home_override(str(self.directory / "another"))
         try:
             self.assertEqual(self.visit("evil.example"), "evil.example refused")
         finally:

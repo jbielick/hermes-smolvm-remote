@@ -286,6 +286,8 @@ class FakeSmolvm:
             states = ["running" if session.code is None else "exited" for session in self.execs.values() if session.machine == name]
             return 200, {"execs": [{"state": state} for state in states + ["running"] * self.busy]}
         if match := re.fullmatch(r"execs/(\w+)", action):
+            if match[1] not in self.execs:
+                return 404, {"error": "no such exec"}
             if method == "DELETE":
                 self.execs[match[1]].kill()
                 return 200, {}

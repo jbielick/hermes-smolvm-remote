@@ -121,8 +121,8 @@ class UsingAShell(ShellTest):
     def test_it_is_a_real_terminal(self) -> None:
         self.settings["env"] = {"COLOR": "blue"}
         with self.shell(self.environment().name) as tab:
-            tab.type("tty; stty size; echo $COLOR-$TERM; pwd\n")
-            tab.wait_for(r"/dev/pts/\d+\s+30 100\s+blue-xterm-256color\s+/tmp\s")
+            tab.type("test -t 0 && echo on-a''-terminal; stty size; echo $COLOR-$TERM; pwd\n")
+            tab.wait_for(r"on-a-terminal\s+30 100\s+blue-xterm-256color\s+/tmp\s")
             tab.resize(70)
             tab.process.send_signal(signal.SIGWINCH)
             time.sleep(0.5)
