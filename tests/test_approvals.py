@@ -21,15 +21,15 @@ from agent.secret_scope import reset_secret_scope, set_secret_scope
 from approval import context as approval_context, gate
 from gateway.session_context import clear_session_vars, set_session_vars
 from hermes_cli import plugin_choices, profiles
-from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from tools.terminal_tool import _resolve_container_task_id
 
 from smolvm_remote import SmolvmRemoteProvider, approvals as plugin, variables
-from smolvm_remote.approvals import Answers, SiteApprovals
+from smolvm_remote.approvals import Answers, SiteApprovals, TemporarySites
 from smolvm_remote.client import SmolvmClient
 from smolvm_remote.credentials import Credentials
 from smolvm_remote.environment import SmolvmEnvironment
-from smolvm_remote.names import chat_machines
+from smolvm_remote.names import chat_machines, installation, machine_name
 
 from .fakes import FakeSmolvm, make_certificates, visit
 
@@ -54,6 +54,7 @@ class SmolvmTest(unittest.TestCase):
         self.addCleanup(gate.clear_session, KEY)
         self.request = functools.partial(plugin_choices.request_approval, "smolvm_remote") if CAN_ASK else None
         self.heard = Answers()
+        self.addCleanup(shutil.rmtree, self.files(), ignore_errors=True)
         # Hermes calls a plugin's hooks from here
         fire = approval_context._fire_approval_hook
 
@@ -66,6 +67,10 @@ class SmolvmTest(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
+    @staticmethod
+    def files() -> Path:
+        return get_hermes_home() / "plugin-data" / "smolvm_remote"
+
     def on_question(self, question: dict[str, Any]) -> None:
         self.asked.append(question["command"])
         answer = self.answers.pop(0) if self.answers else "deny"
@@ -77,10 +82,12 @@ class SmolvmTest(unittest.TestCase):
         credentials: Optional[Credentials] = None, variables: Optional[dict[str, str]] = None,
     ) -> SmolvmEnvironment:
         client = SmolvmClient(self.smolvm.url, str(self.directory))
+        site_approvals = SiteApprovals(
+            client, allowed.split(), self.request if request == "gate" else request, self.heard,
+            TemporarySites(client, self.files())) if approvals else None
         environment = SmolvmEnvironment(
             client, cwd="/tmp", timeout=60, task_id=task, image="image", cpus=1, memory_mb=512, persistent=True,
-            approvals=SiteApprovals(client, allowed.split(), self.request if request == "gate" else request, self.heard)
-            if approvals else None, credentials=credentials, variables=variables)
+            directory=self.files(), approvals=lambda _: site_approvals, credentials=credentials, variables=variables)
         # Keeps it alive until then, because Hermes stops the microVM of a forgotten environment
         self.addCleanup(environment.cleanup)
         return environment
@@ -165,6 +172,46 @@ class Asking(SmolvmTest):
             time.sleep(2)
         self.assertNotIn("once.example", self.machine["allowed"])
         self.assertIn("session.example", self.machine["allowed"])
+
+    def test_a_site_is_closed_early_when_the_microvm_goes_on_without_the_chat(self) -> None:
+        environment, self.answers = self.environment(), ["once", "session"]
+        self.run_command(environment, f"{visit('once.example')}; {visit('session.example')}")
+        self.smolvm.busy = True
+        environment.cleanup()
+        self.assertEqual((self.machine["state"], self.machine["allowed"]), ("running", ["nowhere.invalid", "session.example"]))
+        self.assertFalse(TemporarySites.pending(self.files()))
+
+    def test_answers_to_two_chats_at_once_stay_apart(self) -> None:
+        """Both chats ask about one site, and both answers arrive before either chat reads its own."""
+        other, both_answered, results = "agent:main:telegram:dm:2", threading.Barrier(2, timeout=20), {}
+        heard = self.heard.heard
+
+        def hear(**kwargs: Any) -> None:
+            heard(**kwargs)
+            both_answered.wait()
+
+        def ask(key: str) -> None:
+            from tools import context
+            tokens = set_session_vars(platform="telegram", chat_id=key[-1], session_key=key)
+            try:
+                with context.bound_dispatched_call():
+                    allowed = self.request("network", "connect to pypi.org", rule_key="site:pypi.org")
+                    results[key] = allowed, self.heard.last("pypi.org")
+            finally:
+                clear_session_vars(tokens)
+
+        for key, answer in ((KEY, "once"), (other, "session")):
+            gate.register_gateway_notify(
+                key, lambda _, key=key, answer=answer: threading.Timer(0.05, gate.resolve_gateway_approval, (key, answer)).start())
+            self.addCleanup(gate.clear_session, key)
+        self.addCleanup(gate.unregister_gateway_notify, other)
+        with mock.patch.object(self.heard, "heard", hear):
+            chats = [threading.Thread(target=ask, args=(key,)) for key in (KEY, other)]
+            for chat in chats:
+                chat.start()
+            for chat in chats:
+                chat.join(30)
+        self.assertEqual(results, {KEY: (True, "once"), other: (True, "session")})
 
     def test_hermes_remembers_a_session_answer_after_the_microvm_restarts(self) -> None:
         environment, self.answers = self.environment(), ["session"]
@@ -295,6 +342,138 @@ class Enforcing(SmolvmTest):
             self.environment()
 
 
+class FollowingSettings(SmolvmTest):
+    """In a chat that stays open while they change."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.settings: dict[str, Any] = {"url": self.smolvm.url, "certificates": str(self.directory)}
+        self.provider = SmolvmRemoteProvider(
+            lambda key, default=None: self.settings.get(key, default), self.files, self.request, self.heard)
+        self.chat = self.provider.create_environment(cwd="/tmp", timeout=60, task_id="chat")
+        self.addCleanup(self.chat.cleanup)
+
+    def visit(self, site: str) -> str:
+        return self.run_command(self.chat, visit(site))["output"].splitlines()[0]
+
+    def restarts(self) -> int:
+        return self.actions().count("start") - 1
+
+    def test_turning_approvals_on_protects_the_next_command(self) -> None:
+        self.assertEqual(self.visit("evil.example"), "evil.example connected")
+        self.settings["site_approvals"] = True
+        result = self.run_command(self.chat, visit("evil.example"))
+        self.assertEqual(result["output"].splitlines()[0], "evil.example refused")
+        self.assertTrue(result["environment_recreated"])
+        self.assertEqual(self.visit("evil.example"), "evil.example refused")
+        self.assertEqual(self.restarts(), 1)
+        self.settings["site_approvals"] = False
+        self.assertEqual(self.visit("evil.example"), "evil.example connected")
+        self.assertEqual(self.restarts(), 2)
+
+    def test_allowed_sites_change_without_a_restart(self) -> None:
+        self.settings.update(site_approvals=True, allowed_sites="pypi.org")
+        self.assertEqual(self.visit("pypi.org"), "pypi.org connected")
+        self.settings["allowed_sites"] = "github.com"
+        self.assertEqual((self.visit("pypi.org"), self.visit("github.com")), ("pypi.org refused", "github.com connected"))
+        self.assertEqual(self.restarts(), 1)
+
+    def test_a_command_does_not_run_if_the_protection_cannot_be_turned_on(self) -> None:
+        self.settings.update(site_approvals=True, allowed_sites="*")
+        with self.assertRaisesRegex(ValueError, "isn't a site"):
+            self.visit("evil.example")
+        self.settings["allowed_sites"] = ""
+        for broken in ("stop", "egress", "start"):
+            self.smolvm.broken = broken
+            with self.assertRaisesRegex(RuntimeError, "broken"):
+                self.visit("evil.example")
+        self.smolvm.broken = None
+        self.assertEqual(self.visit("evil.example"), "evil.example refused")
+
+    def test_settings_that_cannot_be_read_or_are_another_profiles_change_nothing(self) -> None:
+        self.settings["site_approvals"] = True
+        self.assertEqual(self.visit("evil.example"), "evil.example refused")
+        with mock.patch.dict(self.settings, clear=True):
+            self.assertEqual(self.visit("evil.example"), "evil.example refused")
+        self.settings["site_approvals"] = False
+        home = set_hermes_home_override("/another/profile")
+        try:
+            self.assertEqual(self.visit("evil.example"), "evil.example refused")
+        finally:
+            reset_hermes_home_override(home)
+
+
+class ClosingTemporarySites(SmolvmTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.name = self.environment()._name
+        client = SmolvmClient(self.smolvm.url, str(self.directory))
+        self.sites = TemporarySites(client, self.files())
+        self.approvals = SiteApprovals(client, [], None, self.heard, self.sites)
+        self.approvals.machine = self.name
+
+    def closed(self, site: str) -> bool:
+        give_up = time.monotonic() + 5
+        while site in self.machine["allowed"] and time.monotonic() < give_up:
+            time.sleep(0.02)
+        return site not in self.machine["allowed"]
+
+    def crash_after_allowing(self, *sites: str) -> None:
+        with mock.patch.object(TemporarySites, "_later"):
+            for site in sites:
+                self.approvals.allow(site, lasting=False)
+
+    def start_hermes(self) -> None:
+        settings = {"url": self.smolvm.url, "certificates": str(self.directory)}
+        SmolvmRemoteProvider(lambda key, default=None: settings.get(key, default), self.files).close_expired_sites()
+
+    def test_hermes_closes_them_when_it_starts_after_a_crash(self) -> None:
+        with mock.patch.object(plugin, "ONCE", 1):
+            self.crash_after_allowing("once.example", "1.1.1.1")
+            self.start_hermes()
+            time.sleep(0.3)
+            self.assertIn("once.example", self.machine["allowed"])  # its time isn't up
+            self.assertTrue(self.closed("once.example") and self.closed("1.1.1.1"))
+        time.sleep(0.2)
+        self.assertFalse(TemporarySites.pending(self.files()))
+
+    def test_a_site_that_was_allowed_for_longer_stays_open(self) -> None:
+        with mock.patch.object(plugin, "ONCE", 0.2):
+            self.approvals.allow("pypi.org", lasting=False)
+            self.approvals.allow("pypi.org", lasting=True)
+            time.sleep(0.5)
+        self.assertIn("pypi.org", self.machine["allowed"])
+
+    def test_what_fails_is_tried_again(self) -> None:
+        with mock.patch.object(plugin, "ONCE", 0):
+            self.crash_after_allowing("once.example")
+        (path,) = (self.files() / "temporary-sites").glob("*.json")
+        self.smolvm.broken = "egress"
+        with self.assertLogs("smolvm_remote", "WARNING") as logs:
+            self.sites._due(path, 0.3)
+        self.assertIn("once.example stays allowed", logs.output[0])
+        self.smolvm.broken = None
+        self.assertTrue(self.closed("once.example"))
+
+    def test_what_is_closed_already_is_forgotten(self) -> None:
+        self.crash_after_allowing("once.example")
+        self.environment()  # starts with the sites from the settings
+        self.assertFalse(TemporarySites.pending(self.files()))
+        self.crash_after_allowing("once.example")
+        self.smolvm.machines.clear()
+        self.sites.close(self.name)
+        self.assertFalse(TemporarySites.pending(self.files()))
+
+    def test_a_damaged_file_does_not_stop_the_plugin(self) -> None:
+        self.crash_after_allowing("once.example")
+        (path,) = (self.files() / "temporary-sites").glob("*.json")
+        path.write_text("{")
+        with self.assertLogs("smolvm_remote", "WARNING"):
+            self.start_hermes()
+            time.sleep(0.2)
+        self.assertFalse(path.exists())
+
+
 class HoldingCredentials(SmolvmTest):
     def setUp(self) -> None:
         super().setUp()
@@ -415,7 +594,7 @@ class SettingVariables(SmolvmTest):
             variables({"GH_TOKEN": "x"}, credentials)
 
     def test_the_settings_from_an_older_version_are_explained(self) -> None:
-        provider = SmolvmRemoteProvider(lambda key, default=None: {"git_name": "hal"}.get(key, default))
+        provider = SmolvmRemoteProvider(lambda key, default=None: {"git_name": "hal"}.get(key, default), self.files)
         with self.assertRaisesRegex(ValueError, "GIT_COMMITTER_EMAIL in its env setting instead"):
             provider.create_environment(cwd="/tmp", timeout=60)
 
@@ -448,8 +627,8 @@ class FollowingRenames(SmolvmTest):
 
     def test_names_stay_the_same_between_versions(self) -> None:
         self.assertEqual(
-            chat_machines(Path("/home/hermes/.hermes/profiles/dev"), "session:agent:dev:local:dm:1"),
-            ["hermes-session-agent-dev-local-74e2fdec7a9c"])
+            chat_machines(Path("/home/hermes/.hermes/profiles/dev"), "session:agent:dev:local:dm:1", "0f" * 16),
+            [("hermes-session-agent-dev-local-db98993ddef6", False), ("hermes-session-agent-dev-local-74e2fdec7a9c", True)])
 
     def test_a_renamed_profile_keeps_its_microvms(self) -> None:
         for chat in ("local:dm:1", None):
@@ -486,9 +665,52 @@ class FollowingRenames(SmolvmTest):
                 profiles.rename_profile("after", "before")
 
 
+class SharingAServer(SmolvmTest):
+    """Hermes on two computers, with the same home path and chat keys."""
+
+    def open_chat(self, computer: str) -> str:
+        with mock.patch.object(self, "files", lambda: self.computers / computer):
+            return self.environment("default")._name
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.computers = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.computers)
+
+    def test_each_gets_its_own_microvm(self) -> None:
+        one, two = self.open_chat("one"), self.open_chat("two")
+        self.assertNotEqual(one, two)
+        self.assertEqual((self.open_chat("one"), self.open_chat("two")), (one, two))
+
+    def test_a_microvm_from_an_older_version_goes_to_the_first_that_uses_it(self) -> None:
+        name = self.open_chat("one")
+        old = machine_name("default", f"{get_hermes_home()}\0default")
+        self.smolvm.machines[old] = self.smolvm.machines.pop(name)
+        self.assertEqual(self.open_chat("one"), old)
+        self.assertNotEqual(two := self.open_chat("two"), old)
+        self.assertEqual((self.open_chat("one"), self.open_chat("two")), (old, two))
+        self.assertEqual(set(self.smolvm.machines), {old, two})
+
+    def test_processes_that_start_together_agree_on_the_id(self) -> None:
+        found, start = [], threading.Barrier(8)
+
+        def first_use() -> None:
+            start.wait()
+            found.append(installation(self.computers / "new" / "directory"))
+
+        threads = [threading.Thread(target=first_use) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual((len(found), len(set(found))), (8, 1))
+        self.assertRegex(found[0], "^[0-9a-f]{32}$")
+        self.assertEqual([path.name for path in (self.computers / "new" / "directory").iterdir()], ["installation"])
+
+
 class ReadingTheLog(unittest.TestCase):
     def news(self, *looks: list[str]) -> list[list[str]]:
-        approvals = SiteApprovals(mock.Mock(), [], None, Answers())
+        approvals = SiteApprovals(mock.Mock(), [], None, Answers(), mock.Mock())
         found = []
         for look in looks:
             events = [dict(zip(("operation", "dest"), line.split(" ", 1), strict=True)) for line in look]

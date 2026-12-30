@@ -1,7 +1,10 @@
-"""Which microVM belongs to a chat. Its name comes from the Hermes profile's home and the chat's key.
+"""Which microVM belongs to a chat. Its name comes from an ID for this Hermes home, the home's path and the chat's key.
 
-Both contain the profile's name, so renaming a profile changes the names of its chats' microVMs. Hermes keeps
-a list of a profile's earlier names, which leads back to the microVMs from before.
+The ID is there because the path and the key can be the same on two computers that use one smolvm server. MicroVMs
+from version 0.6 and older have a name without it.
+
+The path and the key contain the profile's name, so renaming a profile changes the names of its chats' microVMs.
+Hermes keeps a list of a profile's earlier names, which leads back to the microVMs from before.
 """
 
 from __future__ import annotations
@@ -10,6 +13,7 @@ import hashlib
 import logging
 import os
 import re
+import uuid
 from pathlib import Path
 
 from hermes_cli.profiles import read_profile_meta
@@ -23,12 +27,30 @@ def machine_name(task_id: str, key: str) -> str:
     return f"hermes-{slug}-{hashlib.sha256(key.encode()).hexdigest()[:12]}"
 
 
-def chat_machines(home: Path, task_id: str) -> list[str]:
-    """The name of a chat's microVM, then the names it had before the profile was renamed, latest first."""
-    names = [machine_name(task_id, f"{home}\0{task_id}")]
-    for old in reversed(_earlier_names(home)):
-        task = _task_before(task_id, home, old)
-        names.append(machine_name(task, f"{home.with_name(old)}\0{task}"))
+def installation(directory: Path) -> str:
+    """The ID for this Hermes home, which is made on first use."""
+    path = directory / "installation"
+    if not path.exists():
+        directory.mkdir(parents=True, exist_ok=True)
+        draft = directory / f".installation-{uuid.uuid4().hex}"
+        draft.write_text(uuid.uuid4().hex)
+        try:
+            os.link(draft, path)  # never replaces the ID that another process made in the meantime
+        except FileExistsError:
+            pass
+        finally:
+            draft.unlink()
+    return path.read_text().strip()
+
+
+def chat_machines(home: Path, task_id: str, own: str) -> list[tuple[str, bool]]:
+    """The names a chat's microVM can have, best first: from now, then from before the profile was renamed, latest
+    first. With each, whether it's without the ID `own`, so that another Hermes home could mean the same microVM."""
+    names = []
+    before = [(home.with_name(old), _task_before(task_id, home, old)) for old in reversed(_earlier_names(home))]
+    for path, task in [(home, task_id), *before]:
+        key = f"{path}\0{task}"
+        names += [(machine_name(task, f"{own}\0{key}"), False), (machine_name(task, key), True)]
     return names
 
 
