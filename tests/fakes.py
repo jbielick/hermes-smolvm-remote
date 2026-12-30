@@ -67,6 +67,7 @@ class FakeSmolvm:
         self.requests: list[tuple[str, str, Any]] = []
         self.execs: dict[str, Exec] = {}
         self.broken: Optional[str] = None  # an action that fails
+        self.busy = False  # whether something else runs in the microVMs, such as another terminal's command
         fake = self
 
         class Api(BaseHTTPRequestHandler):
@@ -87,7 +88,7 @@ class FakeSmolvm:
                 self.end_headers()
                 self.wfile.write(data)
 
-            do_GET = do_POST = do_PUT = do_DELETE = answer
+            do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = answer
 
         class Gateway(Api):
             def do_GET(self) -> None:
@@ -121,7 +122,7 @@ class FakeSmolvm:
             return 500, {"error": "broken"}
         if method == "POST" and not name:
             self.machines[body["name"]] = {
-                "state": "created", "allowed": body.get("allowedHosts"), "rules": body.get("egressRules"), "log": [],
+                "state": "created", "allowed": body.get("allowedHosts"), "rules": body.get("egressRules"), "log": [], "labels": {},
                 "bindings": [], "started_with_bindings": False, "values": {}, "interceptor": False}
             return 200, {}
         machine = self.machines.get(name)
@@ -129,7 +130,11 @@ class FakeSmolvm:
             return 404, {"error": "not found"}
         running = machine["state"] == "running"
         if method == "GET" and not action:
-            return 200, {"state": machine["state"]} | ({} if machine["allowed"] is None else {"allowedHosts": machine["allowed"]})
+            return 200, {"state": machine["state"], "labels": machine["labels"]} | (
+                {} if machine["allowed"] is None else {"allowedHosts": machine["allowed"]})
+        if method == "PATCH" and action == "labels":
+            machine["labels"].update(body["labels"])
+            return 200, {}
         if action == "start":
             if machine["interceptor"]:
                 return 400, {"error": "this machine requires egressInterceptor.address and egressInterceptor.token on every start"}
@@ -158,7 +163,7 @@ class FakeSmolvm:
                 "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp", "GATEWAY": f"{self._gateway}/{name}"})
             return 200, {}
         if action == "execs":
-            return 200, {"execs": []}
+            return 200, {"execs": [{"state": "running"}] if self.busy else []}
         if match := re.fullmatch(r"execs/(\w+)", action):
             if method == "DELETE":
                 self.execs[match[1]].kill()
@@ -167,7 +172,7 @@ class FakeSmolvm:
         return 404, {"error": "no such action"}
 
     def egress(self, machine: dict[str, Any], running: bool, body: dict[str, Any]) -> tuple[int, Any]:
-        removed = [*body.get("removeAllowHosts", []), *body.get("removeAllowCidrs", [])]
+        removed = [site.removesuffix("/32") for site in [*body.get("removeAllowHosts", []), *body.get("removeAllowCidrs", [])]]
         before = [] if body.get("resetAllowList") else machine["allowed"] or []
         if set(removed) - set(before):
             return 400, {"error": "not in the machine's allowed hosts"}

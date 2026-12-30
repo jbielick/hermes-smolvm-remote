@@ -50,6 +50,9 @@ shows how to make them and start smolvm with them, and how to check the connecti
 Whichever you use:
 
 - **Every client that smolvm accepts can use every microVM on the server**, also those of other clients.
+- Several Hermes computers can use one server, and each gets its own microVMs. The plugin tells them apart
+  by an ID in Hermes' `plugin-data` directory. If you copy a Hermes home to another computer, delete the
+  plugin's `installation` file there, or both use the same microVMs.
 - smolvm only reads its certificates when it starts. Restart it after you add, remove or renew one there.
 - A chat keeps the client certificate it connected with until it has been idle for a while, 5 minutes by
   default. Renew certificates well before they expire.
@@ -88,7 +91,7 @@ sites you use often in `allowed_sites` to avoid this.
 
 | Answer | The site is reachable |
 | --- | --- |
-| once | for 10 minutes, so that the agent can try again |
+| once | for 10 minutes, so that the agent can try again. If Hermes isn't running by then, until it starts again |
 | session | in this chat |
 | always | in every chat |
 | deny | not at all, and the next command that tries asks again |
@@ -104,8 +107,8 @@ sites you use often in `allowed_sites` to avoid this.
 - With approvals off in Hermes, or in a scheduled job, nobody is asked and new sites stay blocked. The
   command's output then says that Hermes didn't ask, so that it doesn't look like your "no".
 
-Turning this on or off restarts each running microVM once, at its chat's next command. Files are kept
-and processes end.
+Changes to both settings apply at a chat's next command. Turning approvals on or off restarts its microVM
+for that. Files are kept and processes end.
 
 ### What it doesn't protect against
 
@@ -115,6 +118,7 @@ and processes end.
 - **The computer that the Hermes desktop app runs on**, if you allow the agent to use it. Hermes asks once.
 - **Sending data to an allowed site.** Think twice about sites where anyone can receive data, such as
   a code host or a paste site.
+- **Connections that are open already.** When a site's time is up, smolvm refuses new connections to it.
 - **Other sites at the same address.** smolvm checks names when they are looked up, and addresses when
   they are connected to. A program that is out to get around the list can use an allowed site's address
   to reach another site there, which matters for the large content networks. smolvm has a stricter

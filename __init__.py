@@ -6,15 +6,19 @@ runs microVMs on the same computer as Hermes.
 
 from __future__ import annotations
 
+import logging
 import re
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from agent.terminal_env_provider import TerminalEnvironmentProvider
 
-from .approvals import Answers, SiteApprovals
+from .approvals import Answers, SiteApprovals, TemporarySites
 from .client import SmolvmClient
 from .credentials import Credentials
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_IMAGE = "python:3.12-slim"
 
@@ -41,9 +45,12 @@ class SmolvmRemoteProvider(TerminalEnvironmentProvider):
     display_name = "smolvm server"
 
     def __init__(
-        self, get_config: Any, request_approval: Optional[Callable[..., bool]] = None, answers: Optional[Answers] = None,
+        self, get_config: Any, directory: Callable[[], Path], request_approval: Optional[Callable[..., bool]] = None,
+        answers: Optional[Answers] = None,
     ) -> None:
-        self._get_config, self._request_approval, self._answers = get_config, request_approval, answers or Answers()
+        """`directory` returns where the plugin keeps its files in the current profile."""
+        self._get_config, self._directory = get_config, directory
+        self._request_approval, self._answers = request_approval, answers or Answers()
 
     @property
     def description(self) -> str:
@@ -71,14 +78,13 @@ class SmolvmRemoteProvider(TerminalEnvironmentProvider):
                 "The smolvm_remote plugin has no settings git_name and git_email. Clear them with `hermes config unset`, and set "
                 "GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL in its env setting instead")
         cc = container_config or {}
-        client = SmolvmClient(self._get_config("url", ""), self._get_config("certificates", ""))
+        client, directory = self._client(), self._directory()
         settings = self._get_config("credentials", None)
         credentials = Credentials(settings) if settings else None
         return SmolvmEnvironment(
             client,
-            approvals=SiteApprovals(
-                client, str(self._get_config("allowed_sites", "") or "").split(), self._request_approval, self._answers,
-            ) if self._get_config("site_approvals", False) else None,
+            directory=directory,
+            approvals=partial(self._site_approvals, client, TemporarySites(client, directory)),
             credentials=credentials,
             variables=variables(self._get_config("env", None) or {}, credentials),
             cwd=cwd,
@@ -90,10 +96,37 @@ class SmolvmRemoteProvider(TerminalEnvironmentProvider):
             persistent=bool(cc.get("container_persistent", True)),
         )
 
+    def _client(self) -> SmolvmClient:
+        return SmolvmClient(self._get_config("url", ""), self._get_config("certificates", ""))
+
+    def _site_approvals(
+        self, client: SmolvmClient, temporary: TemporarySites, current: Optional[SiteApprovals],
+    ) -> Optional[SiteApprovals]:
+        """The current ones if they match the settings, or else new ones."""
+        if not self._get_config("url", ""):  # the settings can't be read now, which must not turn approvals off
+            return current
+        if not self._get_config("site_approvals", False):
+            return None
+        sites = str(self._get_config("allowed_sites", "") or "").split()
+        if current and current.allowed_sites == sites:
+            return current
+        return SiteApprovals(client, sites, self._request_approval, self._answers, temporary)
+
+    def close_expired_sites(self) -> None:
+        """What an earlier Hermes process couldn't close, for example because it crashed."""
+        try:
+            directory = self._directory()
+            if TemporarySites.pending(directory) and self.is_available():
+                TemporarySites(self._client(), directory).resume()
+        except (OSError, ValueError) as exc:  # the plugin has to load all the same
+            logger.warning("Can't close the sites that were allowed for a while: %s", exc)
+
 
 def register(ctx) -> None:
     answers = Answers()
     ctx.register_hook("post_approval_response", answers.heard)
-    ctx.register_terminal_environment_provider(
+    provider = SmolvmRemoteProvider(
         # Hermes 1.1.2 and older can't ask while a command runs
-        SmolvmRemoteProvider(ctx.get_config, getattr(ctx, "request_approval", None), answers))
+        ctx.get_config, lambda: ctx.state.data_dir, getattr(ctx, "request_approval", None), answers)
+    ctx.register_terminal_environment_provider(provider)
+    provider.close_expired_sites()

@@ -9,12 +9,16 @@ output tells the agent what changed. It decides what to run again.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
+import json
 import logging
+import os
 import re
 import threading
 import time
-from typing import Any, Callable, Optional
+from pathlib import Path
+from typing import Any, Callable, Iterator, Optional
 
 from .client import SmolvmClient, SmolvmError, SmolvmUnreachable
 
@@ -89,68 +93,146 @@ def is_private(site: str) -> bool:
 
 
 class Answers:
-    """Which answer the user gave. A plugin only gets yes or no, but Hermes announces the answer to its hooks."""
+    """Which answer the user gave. A plugin only gets yes or no, but Hermes announces the answer to its hooks.
+
+    It does that in the thread that asked. Answers are kept by thread, because several chats can ask about the same
+    site at once, and one chat's "session" must not count for another chat's "once".
+    """
 
     def __init__(self) -> None:
-        self._choices: dict[str, str] = {}
+        self._mine = threading.local()
 
     def heard(self, *, pattern_key: str = "", choice: str = "", **_: Any) -> None:
         kind, _, site = str(pattern_key).partition(":site:")
         if site and kind.startswith("plugin_approval:"):
-            self._choices[site] = choice
+            self._mine.answer = site, choice
 
     def last(self, site: str) -> Optional[str]:
         """None if Hermes decided without asking."""
-        return self._choices.pop(site, None)
+        answer, self._mine.answer = getattr(self._mine, "answer", None), None
+        return answer[1] if answer and answer[0] == site else None
+
+
+class TemporarySites:
+    """Closes the sites that the user allowed once. Each has a file until it's closed, so that Hermes can still do it
+    when it starts again after a crash. Without its file, a site isn't temporary any more, and its timer does nothing."""
+
+    def __init__(self, client: SmolvmClient, directory: Path) -> None:
+        self._client, self._directory = client, directory / "temporary-sites"
+
+    @staticmethod
+    def pending(directory: Path) -> bool:
+        return next((directory / "temporary-sites").glob("*.json"), None) is not None
+
+    def _path(self, machine: str, site: str) -> Path:
+        return self._directory / f"{hashlib.sha256(f'{machine} {site}'.encode()).hexdigest()[:32]}.json"
+
+    @staticmethod
+    def _read(path: Path) -> Optional[dict[str, Any]]:
+        try:
+            entry = json.loads(path.read_text())
+            return {"machine": str(entry["machine"]), "site": str(entry["site"]), "until": float(entry["until"])}
+        except FileNotFoundError:
+            return None
+        except (ValueError, KeyError, TypeError) as exc:
+            logger.warning("Removing %s, which should say when to close a site: %s", path, exc)
+            path.unlink(missing_ok=True)
+            return None
+
+    def _all(self, machine: str) -> Iterator[tuple[Path, dict[str, Any]]]:
+        for path in self._directory.glob("*.json"):
+            if (entry := self._read(path)) and entry["machine"] == machine:
+                yield path, entry
+
+    def add(self, machine: str, site: str) -> None:
+        path = self._path(machine, site)
+        self._directory.mkdir(parents=True, exist_ok=True)
+        draft = path.with_suffix(f".{os.getpid()}-{threading.get_ident()}")
+        draft.write_text(json.dumps({"machine": machine, "site": site, "until": time.time() + ONCE}))
+        draft.replace(path)
+        self._later(path, ONCE)
+
+    def keep(self, machine: str, site: str) -> None:
+        """It isn't temporary any more."""
+        self._path(machine, site).unlink(missing_ok=True)
+
+    def forget(self, machine: str) -> None:
+        """They are closed already."""
+        for path, _ in self._all(machine):
+            path.unlink(missing_ok=True)
+
+    def close(self, machine: str) -> None:
+        """Before their time, because nobody uses the microVM any more. What fails is tried again when it's due."""
+        for path, entry in self._all(machine):
+            if not self._close(path, entry):
+                break
+
+    def resume(self) -> None:
+        """After Hermes started, close what an earlier process left open."""
+        for path in self._directory.glob("*.json"):
+            self._later(path, 0)
+
+    def _later(self, path: Path, wait: float, retry: float = 60) -> None:
+        timer = threading.Timer(wait, self._due, (path, retry))
+        timer.daemon = True
+        timer.start()
+
+    def _due(self, path: Path, retry: float) -> None:
+        if (entry := self._read(path)) is None:
+            return
+        if (left := entry["until"] - time.time()) > 0:  # another process may have allowed it again
+            self._later(path, min(left, ONCE))
+        elif not self._close(path, entry):
+            self._later(path, retry, min(retry * 2, 3600))
+
+    def _close(self, path: Path, entry: dict[str, Any]) -> bool:
+        sites = allow_list([entry["site"]])
+        try:
+            self._client.call("POST", f"/{entry['machine']}/egress", {
+                "removeAllowHosts": sites["allowHostPatterns"], "removeAllowCidrs": sites["allowCidrs"]}, timeout=15)
+        except (SmolvmError, SmolvmUnreachable) as exc:
+            if not isinstance(exc, SmolvmError) or exc.status not in (400, 404):
+                logger.warning("%s stays allowed in %s for now: %s", entry["site"], entry["machine"], exc)
+                return False
+            logger.info("%s", exc)  # the list was reset, or the microVM is gone
+        path.unlink(missing_ok=True)
+        return True
 
 
 class SiteApprovals:
-    """One microVM's allow list. Lives as long as its Hermes environment."""
+    """One microVM's allow list. Lives as long as its Hermes environment, or until the settings change."""
 
     def __init__(
         self, client: SmolvmClient, allowed_sites: list[str], request_approval: Optional[Callable[..., bool]], answers: Answers,
+        temporary: TemporarySites,
     ) -> None:
         allow_list(allowed_sites)  # a mistake in the setting should show before anything is created
         self.client, self.allowed_sites, self.request_approval, self.answers = client, allowed_sites, request_approval, answers
         self.machine = ""
+        self._temporary = temporary
         self._seen: list[dict[str, str]] = []
-        self._timers: dict[str, threading.Timer] = {}
         self._lock = threading.Lock()
 
     def reset(self, machine: str, also: list[str]) -> None:
         """Back to the sites from the settings. Hermes still knows what else was approved for longer than once."""
-        self.close()
         self.machine = machine
         self.client.call("POST", f"/{machine}/egress", {
             "resetAllowList": True, **allow_list([NOWHERE, *self.allowed_sites, *also])})
+        self._temporary.forget(machine)
         with self._lock:
             self._seen = self._log()
 
     def close(self) -> None:
-        with self._lock:
-            for timer in self._timers.values():
-                timer.cancel()
-            self._timers.clear()
+        """The microVM may go on without this chat, for example for another terminal."""
+        self._temporary.close(self.machine)
+
+    def forget(self) -> None:
+        self._temporary.forget(self.machine)
 
     def allow(self, site: str, lasting: bool) -> None:
+        # First, so that a crash in between can't leave the site open
+        (self._temporary.keep if lasting else self._temporary.add)(self.machine, site)
         self.client.call("POST", f"/{self.machine}/egress", allow_list([site]), timeout=15)
-        with self._lock:
-            if timer := self._timers.pop(site, None):
-                timer.cancel()
-            if not lasting:
-                timer = self._timers[site] = threading.Timer(ONCE, self._expire, (site,))
-                timer.daemon = True
-                timer.start()
-
-    def _expire(self, site: str) -> None:
-        sites = allow_list([site])
-        try:
-            self.client.call("POST", f"/{self.machine}/egress", {
-                "removeAllowHosts": sites["allowHostPatterns"], "removeAllowCidrs": sites["allowCidrs"]}, retry_for=60)
-        except SmolvmError as exc:
-            logger.info("%s", exc)  # the list was reset, or the microVM is gone
-        except SmolvmUnreachable as exc:
-            logger.warning("%s stays allowed until %s starts again: %s", site, self.machine, exc)
 
     def _log(self) -> list[dict[str, str]]:
         return self.client.call("GET", f"/{self.machine}/egress-events", timeout=5, limit=1000)["events"]
@@ -217,7 +299,7 @@ class CommandWatch:
             # Without an answer, an earlier "session" or "always" let Hermes say yes by itself
             approvals.allow(site, lasting=answer in (None, "session", "always"))
             self._allowed.append(site)
-        except (SmolvmError, SmolvmUnreachable) as exc:
+        except (SmolvmError, SmolvmUnreachable, OSError) as exc:
             self._refused[site] = f"it was approved, but opening it failed: {exc}"
 
     def note(self) -> str:
