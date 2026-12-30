@@ -70,6 +70,24 @@ leave a line in Hermes' log:
 - If another profile has or had the same earlier name, for example a copy made with `--clone-all`,
   chats don't get the earlier microVMs, because they could be the other profile's.
 
+## Open a shell
+
+Type `/shell` in a chat. It answers with the command for that chat's microVM, to run in a terminal on the
+computer that runs Hermes, such as Hermes' Terminal tab when it's connected to that computer:
+
+```
+hermes smolvm shell hermes-session-agent-main-teleg-23dabead7890
+```
+
+- You get a shell of your own, next to the agent's commands, with the same files, sites and credentials.
+- It starts the microVM if needed. When you leave and nothing else uses the microVM, it stops.
+- After a dropped connection, it goes on where it stopped, for up to 2 minutes.
+- It doesn't ask about new sites, so they stay blocked. The agent's next command can ask about them.
+- Turning site approvals on or off ends the shell, because that restarts the microVM.
+- `hermes smolvm shell` without a name lets you choose, and `hermes smolvm list` shows all of this Hermes'
+  microVMs. One from an older version is missing there until its chat, or `/shell` in it, uses it again.
+- It needs Linux or macOS.
+
 ## Site approvals
 
 ```

@@ -24,6 +24,7 @@ from tools.environments.base import BaseEnvironment, EnvironmentConnectionError,
 from .approvals import NOWHERE, PRIVATE, CommandWatch, SiteApprovals
 from .client import SmolvmClient, SmolvmError, SmolvmUnreachable
 from .credentials import Credentials
+from .machine import BOOT_TIMEOUT, OWNER, Machine
 from .names import chat_machines, installation, machine_name
 
 logger = logging.getLogger(__name__)
@@ -31,13 +32,10 @@ logger = logging.getLogger(__name__)
 # Keeps the microVM's container alive between commands, and lets it stop without a delay
 KEEP_ALIVE = ["sh", "-c", "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; done"]
 # The first boot of an image includes its download
-BOOT_TIMEOUT = 600
 # Hermes counts a command's time while its question is open, so with approvals the plugin keeps the time itself
 NO_TIMEOUT = 24 * 3600
 # Hermes gives this exit code to a command that the user stopped
 INTERRUPTED = 130
-# A microVM whose name doesn't say which Hermes home it belongs to has a label with that home's ID
-OWNER = "hermes-installation"
 
 # The command that this thread, or the one waiting for it, runs
 _watch: ContextVar[Optional[CommandWatch]] = ContextVar("smolvm_remote_watch", default=None)
@@ -130,7 +128,7 @@ class _RemoteProcess:
         return self.returncode
 
 
-class SmolvmEnvironment(BaseEnvironment):
+class SmolvmEnvironment(Machine, BaseEnvironment):
     """Persistent: one microVM per Hermes profile and chat, stopped when idle with its files kept. Otherwise: deleted."""
 
     def __init__(
@@ -140,20 +138,20 @@ class SmolvmEnvironment(BaseEnvironment):
     ) -> None:
         """`directory` is where the plugin keeps its files. `approvals` gets the site approvals in use, and returns
         them if they still match the settings, or else the new ones."""
-        self._client, self._persistent, self._created = client, persistent, False
-        self._wanted_approvals, self._approvals, self._credentials = approvals, approvals(None), credentials
+        self._persistent, self._created = persistent, False
         self._home, self._following = get_hermes_home(), threading.Lock()
         self._variables = variables or {}  # sent with each command, so that existing microVMs get them too
-        self._supplied: dict[str, str] = {}
-        own = installation(directory) if persistent else ""
+        own = installation(directory)
         names = chat_machines(self._home, task_id, own) if persistent else [(machine_name(task_id, uuid.uuid4().hex), False)]
-        self._name = names[0][0]
+        self._wanted_approvals = approvals
+        Machine.__init__(self, client, names[0][0], directory, approvals(None), credentials)
         try:
-            if not self._find(names, own):
-                self._create(image, cpus, memory_mb)
+            if not self.find(names, own):
+                self._create(image, cpus, memory_mb, own)
             self._created = True
+            self._unattended.unlink(missing_ok=True)
             self._boot()
-            super().__init__(cwd=cwd, timeout=timeout)
+            BaseEnvironment.__init__(self, cwd=cwd, timeout=timeout)
             self.init_session()
         except SmolvmUnreachable as exc:
             raise EnvironmentConnectionError(str(exc)) from exc
@@ -162,45 +160,11 @@ class SmolvmEnvironment(BaseEnvironment):
                 self.cleanup()
             raise
 
-    def _find(self, names: list[tuple[str, bool]], own: str) -> bool:
-        """Settle on the first of these microVMs that exists and isn't another Hermes home's."""
-        found = []
-        for name, ambiguous in names:
-            if not (info := self._info(name)):
-                continue
-            owner = (info.get("labels") or {}).get(OWNER)
-            if ambiguous and owner not in (None, own):
-                logger.info("Not using microVM %s, because another Hermes installation does", name)
-                continue
-            found.append((name, ambiguous and owner is None))
-        if not found:
-            return False
-        if len(found) > 1:
-            logger.warning("Using microVM %s. This chat also has %s, from before the profile was renamed or the plugin was "
-                           "updated. Its files are kept, and the chat goes back to it if you delete the first one.",
-                           found[0][0], ", ".join(name for name, _ in found[1:]))
-        self._name, unclaimed = found[0]
-        if unclaimed:
-            self._client.call("PATCH", f"/{self._name}/labels", {"labels": {OWNER: own}})
-        return True
-
-    def _info(self, name: str = "") -> dict:
-        """Empty if there is no such microVM."""
-        try:
-            return self._client.call("GET", f"/{name or self._name}", retry_for=5)
-        except SmolvmError as exc:
-            if exc.status == 404:
-                return {}
-            raise
-
-    def _state(self) -> Optional[str]:
-        return self._info().get("state")
-
-    def _create(self, image: str, cpus: int, memory_mb: int) -> None:
+    def _create(self, image: str, cpus: int, memory_mb: int, own: str) -> None:
         try:
             self._client.call("POST", "", {
-                "name": self._name, "image": image, "cpus": cpus, "memoryMb": memory_mb,
-                "network": True, "entrypoint": KEEP_ALIVE,
+                "name": self.name, "image": image, "cpus": cpus, "memoryMb": memory_mb,
+                "network": True, "entrypoint": KEEP_ALIVE, "labels": {OWNER: own},
                 "egressRules": [{"cidr": cidr, "action": "deny"} for cidr in PRIVATE],
                 # Closed until `_configure_network`. smolvm then also downloads the image itself.
                 **({"allowedHosts": [NOWHERE]} if self._approvals else {}),
@@ -208,69 +172,6 @@ class SmolvmEnvironment(BaseEnvironment):
         except SmolvmError as exc:
             if exc.status != 409:  # another Hermes process created it first
                 raise
-
-    def _boot(self) -> bool:
-        """Returns whether it wasn't running with the right network, so that it had to be started."""
-        if self._configure_network(self._info()):
-            return False
-        try:
-            self._client.call("POST", f"/{self._name}/start", {}, timeout=BOOT_TIMEOUT)
-        except SmolvmError as exc:
-            if exc.status == 409 and self._state() == "running":  # another Hermes process started it first
-                return True
-            if exc.status == 400 and "egressInterceptor" in str(exc):
-                raise RuntimeError(
-                    "This chat's microVM was last started with an egress interceptor, which version 0.2 of the smolvm_remote "
-                    "plugin used, and smolvm won't start it without one. To change that and keep its files, run this on the "
-                    f"smolvm server: smolvm machine update --name {self._name} --no-egress-interceptor") from exc
-            raise
-        return True
-
-    def _configure_network(self, info: dict) -> bool:
-        """Give the microVM its sites and credentials. Returns whether it runs with them already."""
-        running, limited = info.get("state") == "running", bool(info.get("allowedHosts"))
-        if running and limited != bool(self._approvals):  # smolvm can only change a list that it started with
-            self._stop()
-            running = False
-        hosts = self._credentials.hosts if self._credentials else []
-        if self._approvals and hosts:  # smolvm insists that each credential's hosts are on the list
-            self._client.call("POST", f"/{self._name}/egress", {"allowHostPatterns": hosts})
-        running = self._bind_credentials() and running
-        if self._approvals:
-            self._approvals.reset(self._name, hosts)
-        elif limited:
-            self._client.call("POST", f"/{self._name}/egress", {"resetAllowList": True, "allowAll": True})
-        self._supplied = {}
-        self._supply_credentials()
-        return running
-
-    def _bind_credentials(self) -> bool:
-        """Returns whether a running microVM uses them already. If not, it's stopped now."""
-        bindings = {"credentials": self._credentials.bindings() if self._credentials else []}
-        path = f"/{self._name}/credential-bindings"
-        try:
-            bound = self._client.call("PUT", path, bindings)
-            # Without any bindings, a restart would change nothing
-            if not bindings["credentials"] or not (bound["atNextStart"] or bound.get("deferred")):
-                return True
-        except SmolvmError as exc:
-            if exc.status != 409:  # the running microVM couldn't take them
-                raise
-        self._stop()
-        self._client.call("PUT", path, bindings)
-        return False
-
-    def _supply_credentials(self) -> None:
-        """smolvm forgets the tokens when its server restarts, and a secret can change at any time."""
-        if self._credentials is None:
-            return
-        values = self._credentials.values()
-        if values != self._supplied:
-            self._client.call("PUT", f"/{self._name}/credential-values", {"values": values}, retry_for=5)
-            self._supplied = values
-
-    def _stop(self) -> None:
-        self._client.call("POST", f"/{self._name}/stop", {}, timeout=60)
 
     def _follow_settings(self) -> None:
         """Site approvals that are turned on have to protect open chats too, and not only once they were idle."""
@@ -295,7 +196,7 @@ class SmolvmEnvironment(BaseEnvironment):
                 self._begin_again()
 
     def _deleted(self) -> EnvironmentConnectionError:
-        return EnvironmentConnectionError(f"The microVM {self._name} was deleted from the smolvm server")
+        return EnvironmentConnectionError(f"The microVM {self.name} was deleted from the smolvm server")
 
     def _begin_again(self) -> None:
         """The microVM was stopped in between. Its files are kept, its processes are gone."""
@@ -321,7 +222,7 @@ class SmolvmEnvironment(BaseEnvironment):
         try:
             self._supply_credentials()
         except (ValueError, SmolvmError) as exc:  # the command may not need them
-            logger.warning("%s keeps the credentials it has: %s", self._name, exc)
+            logger.warning("%s keeps the credentials it has: %s", self.name, exc)
 
     def execute(self, command: str, cwd: str = "", **kwargs) -> dict:
         shown = bool(kwargs.get("bounded_capture"))  # only the terminal tool sets it, for output the agent reads
@@ -366,10 +267,10 @@ class SmolvmEnvironment(BaseEnvironment):
         try:
             if stdin_data:  # JSON can't carry every byte, so send it as a file
                 staged = self._staged_stdin_path()
-                self._client.write_file(self._name, staged, stdin_data.encode("utf-8", "surrogateescape"))
+                self._client.write_file(self.name, staged, stdin_data.encode("utf-8", "surrogateescape"))
                 cmd_string = self._redirect_stdin_from_file(cmd_string, staged)
             argv = ["bash", "-l", "-c", cmd_string] if login else ["bash", "-c", cmd_string]
-            return _RemoteProcess(self._client, self._name, argv, self._variables)
+            return _RemoteProcess(self._client, self.name, argv, self._variables)
         except SmolvmUnreachable as exc:
             raise EnvironmentConnectionError(str(exc)) from exc
 
@@ -380,7 +281,7 @@ class SmolvmEnvironment(BaseEnvironment):
         if found.get("returncode") != 0 or not path:
             raise FileFetchError(f"could not read {remote_path!r} in the sandbox (missing, not a regular file, or unreadable)")
         try:
-            data = self._client.read_file(self._name, path[-1], max_bytes + 1)
+            data = self._client.read_file(self.name, path[-1], max_bytes + 1)
         except (SmolvmError, SmolvmUnreachable) as exc:
             raise FileFetchError(f"could not read {remote_path!r} in the sandbox: {exc}") from exc
         if len(data) > max_bytes:
@@ -394,16 +295,18 @@ class SmolvmEnvironment(BaseEnvironment):
         self._created = False
         try:
             if force_remove or not self._persistent:
-                self._client.call("DELETE", f"/{self._name}", timeout=60, force="true")
+                self._client.call("DELETE", f"/{self.name}", timeout=60, force="true")
                 if self._approvals:
                     self._approvals.forget()
+                self._unattended.unlink(missing_ok=True)
                 return
             if self._approvals:
                 self._approvals.close()
-            # Commands without a chat, such as from two terminals, share one microVM
-            running = self._client.call("GET", f"/{self._name}/execs")["execs"]
-            if not any(session.get("state") != "exited" for session in running):
+            # Commands without a chat, such as from two terminals, share one microVM, and the user can have a shell in it
+            self._leave_running()
+            if not self._in_use():
                 self._stop()
+                self._unattended.unlink(missing_ok=True)
         except SmolvmError as exc:
             if exc.status != 404:
                 raise

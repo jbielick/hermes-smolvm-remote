@@ -1,5 +1,5 @@
 name: smolvm_remote
-version: "0.7.0"
+version: "0.8.0"
 manifest_version: 2
 description: Run Hermes terminal, file and code tools in microVMs on another computer that runs smolvm serve. One microVM per chat.
 author: Josh Bielick

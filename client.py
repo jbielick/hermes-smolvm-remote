@@ -69,6 +69,15 @@ class SmolvmClient:
                     raise
                 time.sleep(1)
 
+    def socket(self, path: str, **query: Any) -> Any:
+        """A WebSocket. Raises what the `websockets` library raises, which Hermes brings along."""
+        from websockets.sync.client import connect
+
+        host, port = self._address
+        host = f"[{host}]" if ":" in host else host
+        return connect(f"wss://{host}:{port}{MACHINES}{path}?{urlencode(query)}", ssl=self._tls, proxy=None,
+                       compression=None, max_size=None, open_timeout=15, close_timeout=2)
+
     def write_file(self, machine: str, path: str, data: bytes) -> None:
         self._send("PUT", f"/{machine}/files/{quote(path, safe='')}?mode=600", data, "application/octet-stream", 300, -1)
 

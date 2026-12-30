@@ -58,6 +58,6 @@ jobs:
         run: uv sync --frozen --no-dev --python 3.14 --project hermes
       - name: Run tests
         working-directory: plugin
-        run: ../hermes/.venv/bin/python -m unittest -v tests.test_approvals
+        run: ../hermes/.venv/bin/python -m unittest -v tests.test_approvals tests.test_shell
       - name: Validate the plugin
         run: HERMES_HOME=$(mktemp -d) hermes/.venv/bin/python -m hermes_cli.main plugins validate plugin

@@ -6,8 +6,10 @@ runs microVMs on the same computer as Hermes.
 
 from __future__ import annotations
 
+import argparse
 import logging
 import re
+import sys
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -15,7 +17,7 @@ from typing import Any, Callable, Optional
 from agent.terminal_env_provider import TerminalEnvironmentProvider
 
 from .approvals import Answers, SiteApprovals, TemporarySites
-from .client import SmolvmClient
+from .client import SmolvmClient, SmolvmError, SmolvmUnreachable
 from .credentials import Credentials
 
 logger = logging.getLogger(__name__)
@@ -78,9 +80,7 @@ class SmolvmRemoteProvider(TerminalEnvironmentProvider):
                 "The smolvm_remote plugin has no settings git_name and git_email. Clear them with `hermes config unset`, and set "
                 "GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_COMMITTER_NAME and GIT_COMMITTER_EMAIL in its env setting instead")
         cc = container_config or {}
-        client, directory = self._client(), self._directory()
-        settings = self._get_config("credentials", None)
-        credentials = Credentials(settings) if settings else None
+        client, directory, credentials = self._client(), self._directory(), self._credentials()
         return SmolvmEnvironment(
             client,
             directory=directory,
@@ -98,6 +98,10 @@ class SmolvmRemoteProvider(TerminalEnvironmentProvider):
 
     def _client(self) -> SmolvmClient:
         return SmolvmClient(self._get_config("url", ""), self._get_config("certificates", ""))
+
+    def _credentials(self) -> Optional[Credentials]:
+        settings = self._get_config("credentials", None)
+        return Credentials(settings) if settings else None
 
     def _site_approvals(
         self, client: SmolvmClient, temporary: TemporarySites, current: Optional[SiteApprovals],
@@ -122,6 +126,68 @@ class SmolvmRemoteProvider(TerminalEnvironmentProvider):
             logger.warning("Can't close the sites that were allowed for a while: %s", exc)
 
 
+    def shell_hint(self, _arguments: str = "", *, session_key: str = "", **_: Any) -> str:
+        """`/shell`: how to open a shell in this chat's microVM. Hermes calls it with the chat's profile set."""
+        from hermes_constants import get_hermes_home
+
+        from .machine import Machine
+        from .names import chat_machines, installation
+
+        home, own = get_hermes_home(), installation(self._directory())
+        # The second is the key if one Hermes serves several profiles
+        keys = [f"session:{session_key}", f"profile:{home.name}:session:{session_key}"] if session_key else ["default"]
+        names = [name for key in keys for name in chat_machines(home, key, own)]
+        try:
+            machine = Machine(self._client(), names[0][0], self._directory(), None, None)
+            if not machine.find(names, own):
+                return "This chat has no microVM yet. It gets one when the agent runs its first command."
+        except (OSError, ValueError, SmolvmError, SmolvmUnreachable) as exc:
+            return f"Can't look for this chat's microVM: {exc}"
+        profile = f"-p {home.name} " if home.parent.name == "profiles" else ""
+        return ("To open a shell in this chat's microVM, run this in a terminal on the computer that runs Hermes:\n\n"
+                f"```\nhermes {profile}smolvm shell {machine.name}\n```")
+
+    def command_line(self, arguments: argparse.Namespace) -> int:
+        """`hermes smolvm`"""
+        from .names import installation
+
+        try:
+            from .shell import ShellMachine, choose, describe, machines
+        except ImportError:
+            print("hermes smolvm needs Linux or macOS", file=sys.stderr)
+            return 1
+        try:
+            client, directory = self._client(), self._directory()
+            own, name = installation(directory), getattr(arguments, "machine", None)
+            if not name:
+                found = machines(client, own)
+                if not found:
+                    print("This Hermes has no microVMs yet", file=sys.stderr)
+                    return 1
+                if arguments.action == "list":
+                    print("\n".join(map(describe, found)))
+                    return 0
+            if not (sys.stdin.isatty() and sys.stdout.isatty()):
+                raise ValueError("A shell needs a terminal")
+            credentials = self._credentials()
+            return ShellMachine(
+                client, name or choose(found), directory,
+                self._site_approvals(client, TemporarySites(client, directory), None), credentials,
+            ).open(own, variables(self._get_config("env", None) or {}, credentials))
+        except (EOFError, KeyboardInterrupt):
+            return 130
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    actions = parser.add_subparsers(dest="action", required=True)
+    actions.add_parser("list", help="List the microVMs of this Hermes, the newest first")
+    shell = actions.add_parser("shell", help="Open a shell in a microVM")
+    shell.add_argument("machine", nargs="?", help="Its name, which /shell shows in a chat. Without it, you can choose")
+
+
 def register(ctx) -> None:
     answers = Answers()
     ctx.register_hook("post_approval_response", answers.heard)
@@ -130,3 +196,8 @@ def register(ctx) -> None:
         ctx.get_config, lambda: ctx.state.data_dir, getattr(ctx, "request_approval", None), answers)
     ctx.register_terminal_environment_provider(provider)
     provider.close_expired_sites()
+    ctx.register_cli_command(
+        "smolvm", "Open a shell in a chat's microVM", add_arguments, lambda arguments: sys.exit(provider.command_line(arguments)))
+    # "dispatch" makes it work while the agent does too
+    ctx.register_command(
+        "shell", provider.shell_hint, "Show how to open a shell in this chat's microVM", busy_policy="dispatch")
